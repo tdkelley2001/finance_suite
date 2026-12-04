@@ -24,6 +24,8 @@ class EffectKind(str, Enum):
     CONTRIBUTION = "contribution"
     WITHDRAWAL = "withdrawal"
     ACCOUNT_RETURN = "account_return"
+    FUND_EXPENSE = "fund_expense"
+    ADVISORY_FEE = "advisory_fee"
     ASSET_REVALUATION = "asset_revaluation"
     INTEREST_ACCRUED = "debt_interest_accrued"
     INTEREST_PAID = "debt_interest_paid"

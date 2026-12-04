@@ -68,7 +68,8 @@ The monthly equivalent of annual effective rate `r` is
 once per month for the gain or loss. Non-account asset growth uses a separately
 supplied rate under the same conversion. Positive and negative rates above
 −100% are supported. Month-end inflows begin earning in the following month.
-Account growth applies to the total. Holdings-level growth is deferred.
+Account growth in M03 applies to the total. The separate
+[portfolio methodology](PORTFOLIO_PROJECTION.md) can use detailed sleeves.
 
 The result's `position_growth` lists the effective annual rates used for
 position growth. Its optional `annual_inflation` records the rate used for
@@ -166,8 +167,11 @@ cumulative index at the closing boundary. It owns postings, fixed-rate debt,
 funding checks, atomic settlement, and reconciliation.
 
 The [economic path driver](ECONOMIC_PATHS.md) supplies period-specific monthly
-rates and inflation factors to the same loop and settlement logic. M03's
-deterministic entry point and result format are unchanged.
+rates and inflation factors to the same loop. The [portfolio driver](PORTFOLIO_PROJECTION.md)
+adds tentative sleeve effects at this boundary, extends funding only for
+eligible detailed accounts, and commits sleeve observations after the shared
+settlement reconciles. M03 keeps its deterministic entry point, funding
+rules, and result format.
 
 ## Independent validation
 

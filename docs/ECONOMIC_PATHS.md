@@ -125,9 +125,9 @@ variable paths independently. An opening balance of $1,000 exposed to +10% and
 the two orders close at $1,060 and $1,090. A shared series drives independent
 account balances without sharing their contributions or withdrawals.
 
-The [M04B1 investment domain](INVESTMENT_DOMAIN.md) validates investment
-inputs and resolves a single sleeve's direct, composite, or constant return.
-The M04A financial path driver still accepts direct and constant position
-exposures. M04B2 will use evolving sleeve values at the shared posting
-boundary. Historical dataset conventions, stochastic generation, and
-simulation summaries have their own future work packages.
+The [investment domain](INVESTMENT_DOMAIN.md) resolves a sleeve's direct,
+composite, or constant return. The [portfolio driver](PORTFOLIO_PROJECTION.md)
+uses realized observations with evolving sleeve values and retains the
+same exact path reference for replay. The M04A financial path driver still
+accepts direct and constant position exposures. Historical dataset
+conventions, stochastic generation, and simulation summaries are future work.

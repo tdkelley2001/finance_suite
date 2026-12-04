@@ -116,11 +116,9 @@ the investment and advisory fees on the account. A positive separate charge
 conflicts with the same embedded cost. An advisory fee on the whole account
 also conflicts if that fee is embedded in any of the account's treatments.
 
-For M04B2, the proposed separate fee fraction is
-`1 - (1 - annual_fee_fraction) ** (1 / 12)`. The proposal applies the
-deduction to post-return investment value before month-end financial
-activity. Billing and real fund accrual can differ. M04B1 performs no fee
-deductions or expense postings.
+The [portfolio execution methodology](PORTFOLIO_PROJECTION.md) defines
+separate fee timing, annual retention, and expense postings. Resolution
+records the cost assumptions and leaves deductions to that execution.
 
 ## Policy records
 
@@ -149,9 +147,11 @@ leave room for later dated targets.
   weight or a separate absolute threshold. A future triggered rebalance would
   restore target weights.
 
-The three policies compose independently. M04B1 validates their input
-requirements. Actual policy algorithms and all trading are deferred to
-M04B2 or later.
+The three policies compose independently. Resolution validates their inputs.
+The [portfolio projection](PORTFOLIO_PROJECTION.md) executes target, current,
+and custom contributions and proportional or custom liquidation.
+Rebalancing-directed flows, cash-first liquidation, and automated
+rebalancing remain M04B3 work.
 
 ## Grouping, precedence, and reproduction
 
@@ -207,25 +207,18 @@ Structural validity allows incomplete holdings and balances. Resolution
 checks the applicable scope, links, mappings, currencies, amounts, and
 policy requirements. Resolved inputs may retain execution blockers.
 `require_ready()` flags unassigned opening money, stale valuations, and
-current-allocation contributions without a zero-balance fallback. Future
-execution must still check supported policies, legal access, available
-funding, and the financial inputs using the shared executor.
+current-allocation contributions without a zero-balance fallback. The
+portfolio driver validates financial funding and access and checks for a
+fallback whenever a positive credit arrives at zero during settlement.
 
-## Validation and M04B2 boundary
+## Validation and execution boundary
 
 `tests/test_investment_domain.py` covers opening dollars, composite returns,
 grouping, costs, policies, scenarios, superseded layers, and reloaded inputs.
 
-M04B2 must carry end-of-month sleeve balances forward, compute returns from
-evolving sleeve dollars, and reconcile their sum to the authoritative account
-balance at each shared monthly settlement. Separately modeled fund expenses
-and advisory fees must remain identifiable economic effects. Liquidation must
-follow explicit account-level funding and access rules. Commit sleeve and
-financial account state together only when the full monthly settlement
-succeeds. A current-allocation contribution must use its explicit fallback
-if the portfolio reaches zero during execution, including after opening.
-Groups remain analytical views. Each account is executed once even if it
-belongs to multiple groups.
+The [portfolio projection reference](PORTFOLIO_PROJECTION.md) describes
+evolving balances, fees, liquidation, funding, atomic settlement, and
+reporting over committed observations. Grouping remains analytical.
 
 The resolved input continues to bind to the exact realized path. Future
 simulation orchestration could resolve path-independent strategy inputs once

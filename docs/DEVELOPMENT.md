@@ -25,7 +25,10 @@ economic inputs to the same monthly execution loop as M03.
 
 `moneylab/investment/` defines [investment inputs](INVESTMENT_DOMAIN.md),
 resolves opening sleeves and single-period returns, and derives portfolio
-group summaries. Settlement remains in the shared financial executor.
+group summaries. `moneylab/projection/portfolio_execution.py` binds those
+inputs to the [portfolio projection methodology](PORTFOLIO_PROJECTION.md).
+The sleeve settlement supplies investment economics and allocations inside
+the shared financial executor.
 
 Keep application orchestration and session-state behavior in `suite/` or the
 tool's `app.py`. Existing imports from `suite.state` and `suite.calculations`

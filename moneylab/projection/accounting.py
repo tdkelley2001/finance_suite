@@ -67,7 +67,7 @@ def reconcile(opening, closing, kinds, effects) -> Reconciliation:
         if mismatched:
             raise ReconciliationError(f"position postings do not reconcile for {', '.join(mismatched)}")
         positive = {EffectKind.INCOME, EffectKind.ACCOUNT_RETURN, EffectKind.ASSET_REVALUATION}
-        negative = {EffectKind.EXPENSE, EffectKind.INTEREST_ACCRUED}
+        negative = {EffectKind.EXPENSE, EffectKind.INTEREST_ACCRUED, EffectKind.FUND_EXPENSE, EffectKind.ADVISORY_FEE}
         economics = ZERO
         for effect in effects:
             if effect.kind in positive:
