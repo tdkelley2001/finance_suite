@@ -17,6 +17,7 @@ from .results import ExecutionIssue, MonthPeriod
 
 METHODOLOGY = Revision("deterministic-monthly-projection", "1.0.0")
 PATH_METHODOLOGY = Revision("realized-economic-path-monthly-projection", "1.0.0")
+PORTFOLIO_METHODOLOGY = Revision("portfolio-monthly-projection", "1.0.0")
 Position = Account | Asset | Liability
 
 
@@ -100,7 +101,7 @@ def _liquid_funding(account: Account, opening: Decimal) -> bool:
     return decimal_sum(holding.weight for holding in holdings) == 1
 
 
-def _check_activity(activity, positions, effective, issues):
+def _check_activity(activity, positions, effective, issues, detailed_accounts):
     if (activity.frequency is not Frequency.MONTHLY or activity.start_on.day != 1
             or (activity.end_before is not None and activity.end_before.day != 1)):
         issues.append(ExecutionIssue(
@@ -125,14 +126,14 @@ def _check_activity(activity, positions, effective, issues):
                 "restricted_funding", f"debit account {source} needs explicit unrestricted access",
                 activity.id,
             ))
-        elif not _liquid_funding(account, effective[source].amount):
+        elif source not in detailed_accounts and not _liquid_funding(account, effective[source].amount):
             issues.append(ExecutionIssue(
                 "noncash_funding", f"debit account {source} needs a modeled deposit or a fully disclosed cash balance",
                 activity.id,
             ))
 
 
-def _schedule(snapshot, positions, effective, horizon, issues):
+def _schedule(snapshot, positions, effective, horizon, issues, detailed_accounts):
     plan = snapshot.plan
     if plan is None:
         return (), {}
@@ -149,7 +150,7 @@ def _schedule(snapshot, positions, effective, horizon, issues):
                     activity.id,
                 ))
             continue
-        _check_activity(activity, positions, effective, issues)
+        _check_activity(activity, positions, effective, issues, detailed_accounts)
         activities.append(activity)
         if activity.kind is ActivityKind.DEBT_PAYMENT:
             payments.setdefault(activity.liability_id, []).append(activity)
@@ -177,7 +178,10 @@ def _schedule(snapshot, positions, effective, horizon, issues):
     return tuple(activities), {key: tuple(entries) for key, entries in changes.items()}
 
 
-def prepare(snapshot: ResolvedAnalysis, *, path_driven: bool = False) -> PreparedProjection:
+def prepare(
+    snapshot: ResolvedAnalysis, *, methodology: Revision = METHODOLOGY,
+    detailed_accounts: frozenset[str] = frozenset(),
+) -> PreparedProjection:
     if (not isinstance(snapshot, ResolvedAnalysis)
             or snapshot.request.analysis_type is not AnalysisType.MONTHLY_PROJECTION):
         raise ProjectionReadinessError((ExecutionIssue("analysis_type", "expected a monthly projection snapshot"),))
@@ -185,7 +189,6 @@ def prepare(snapshot: ResolvedAnalysis, *, path_driven: bool = False) -> Prepare
         raise ProjectionReadinessError((ExecutionIssue(
             "stochastic", "this entry point does not generate stochastic paths",
         ),))
-    methodology = PATH_METHODOLOGY if path_driven else METHODOLOGY
     if snapshot.request.methodology not in (None, methodology):
         raise ProjectionReadinessError((ExecutionIssue(
             "methodology", f"requested methodology differs from {methodology.id} {methodology.version}",
@@ -200,13 +203,14 @@ def prepare(snapshot: ResolvedAnalysis, *, path_driven: bool = False) -> Prepare
     positions = {item.id: item for item in profile.positions_for(inputs.subject)}
     effective = snapshot.opening_valuations()
     members = profile.people_in(inputs.subject)
-    growth = None if path_driven else {entry.position_id for entry in snapshot.position_growth}
+    growth = {entry.position_id for entry in snapshot.position_growth} if methodology == METHODOLOGY else None
     issues = []
-    if not path_driven and snapshot.preferences.use_real_dollars and snapshot.assumptions.annual_inflation is None:
+    if (methodology == METHODOLOGY and snapshot.preferences.use_real_dollars
+            and snapshot.assumptions.annual_inflation is None):
         issues.append(ExecutionIssue("missing_inflation", "real-dollar projection requires an inflation assumption"))
     for key, position in positions.items():
         _check_position(position, effective[key], members, growth, horizon, issues)
-    activities, changes = _schedule(snapshot, positions, effective, horizon, issues)
+    activities, changes = _schedule(snapshot, positions, effective, horizon, issues, detailed_accounts)
     if issues:
         raise ProjectionReadinessError(tuple(issues))
     return PreparedProjection(positions, {key: value.amount for key, value in effective.items()},

@@ -105,9 +105,14 @@ def _funding_shortfalls(available, debits):
     return tuple(shortfalls)
 
 
-def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_index, real_dollars):
+def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_index, real_dollars, investment=None):
     activities = tuple(_active_activities(prepared, period))
     available, growth = _accrue_growth(opening, kinds, monthly_rates)
+    draft = None
+    if investment is not None:
+        draft = investment.accrue(period, opening)
+        available.update(draft.balances)
+        growth.extend(draft.effects)
     income, debits, debt_payments = _activity_effects(activities, available)
 
     liabilities = {}
@@ -132,8 +137,7 @@ def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_in
 
     shortfalls = _funding_shortfalls(available, debits) if not issues else ()
     if issues or shortfalls:
-        planned = tuple(PlannedAmount(activity.id, activity.amount.amount) for activity in activities)
-        return Termination(period, planned, tuple(issues), shortfalls)
+        return _termination(period, activities, issues, shortfalls)
 
     # Test funding against the aggregate before adding internal receipts. Build
     # closing balances independently of the postings used for reconciliation.
@@ -147,12 +151,24 @@ def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_in
     # The ledger presents accruals before end-of-month income and settlements.
     ledger = (*growth, *debt_accruals, *income,
               *(effect for debit in debits for effect in debit.effects))
+    investment_month = None
+    if draft is not None:
+        investment_month, policy_issues = investment.settle(draft, income, debits, closing, ledger)
+        if policy_issues:
+            return _termination(period, activities, policy_issues)
     reconciliation = reconcile(opening, closing, kinds, ledger)
     observation = observe(period.end_before, closing, kinds, inflation_index, real_dollars)
-    return MonthResult(period, observation, ledger, reconciliation), closing
+    return MonthResult(period, observation, ledger, reconciliation), closing, investment_month
 
 
-def _run_months(snapshot, prepared, conditions, *, methodology, has_inflation, annual_inflation, position_growth):
+def _termination(period, activities, issues, shortfalls=()):
+    planned = tuple(PlannedAmount(activity.id, activity.amount.amount) for activity in activities)
+    return Termination(period, planned, tuple(issues), shortfalls)
+
+
+def _run_months(
+    snapshot, prepared, conditions, *, methodology, has_inflation, annual_inflation, position_growth, investment=None,
+):
     """Run prevalidated month inputs in the common Decimal context."""
     index = ONE if has_inflation else None
     real_dollars = snapshot.preferences.use_real_dollars is True
@@ -173,14 +189,16 @@ def _run_months(snapshot, prepared, conditions, *, methodology, has_inflation, a
         try:
             if inflation_factor is not None:
                 index = advance_inflation_index(index, inflation_factor)
-            executed = _execute_month(prepared, period, balances, kinds, monthly_rates, index, real_dollars)
+            executed = _execute_month(prepared, period, balances, kinds, monthly_rates, index, real_dollars, investment)
         except ProjectionRangeError as exc:
             raise ProjectionRangeError(f"{period.start_on}: {exc}") from exc
         if isinstance(executed, Termination):
             termination = executed
             break
-        month, balances = executed
+        month, balances, investment_month = executed
         months.append(month)
+        if investment is not None:
+            investment.commit(investment_month)
     if termination is None and len(months) != horizon:
         raise RuntimeError("month driver did not supply the requested horizon")
     return ProjectionResult(

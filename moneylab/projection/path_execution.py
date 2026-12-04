@@ -70,7 +70,7 @@ class PathProjectionResult:
         return _codec.dumps(self)
 
 
-def _validate_economics(snapshot, positions, path, exposures):
+def _validate_path(snapshot, path):
     if not isinstance(path, EconomicPath):
         raise EconomicPathError("expected an economic path")
     if (path.start_on != snapshot.request.inputs.start_on
@@ -81,10 +81,17 @@ def _validate_economics(snapshot, positions, path, exposures):
     if snapshot.preferences.use_real_dollars and path.inflation_series_id is None:
         raise EconomicPathError("real-dollar path execution requires complete monthly inflation")
 
+
+def _capture_exposures(exposures):
     try:
-        exposures = distinct_records(exposures, PositionExposure, key=lambda item: item.position_id)
+        return distinct_records(exposures, PositionExposure, key=lambda item: item.position_id)
     except (TypeError, ValueError) as exc:
         raise EconomicPathError(str(exc)) from exc
+
+
+def _validate_economics(snapshot, positions, path, exposures):
+    _validate_path(snapshot, path)
+    exposures = _capture_exposures(exposures)
     expected = {key for key, position in positions.items() if not isinstance(position, Liability)}
     kinds = {series.id: series.kind for series in path.series}
     deterministic = {item.position_id: item.annual_effective_rate for item in snapshot.position_growth}
@@ -119,7 +126,7 @@ def project_economic_path(
     snapshot: ResolvedAnalysis, path: EconomicPath, exposures: Iterable[PositionExposure],
 ) -> PathProjectionResult:
     """Execute one validated, fully realized path using M03 financial settlement."""
-    prepared = prepare(snapshot, path_driven=True)
+    prepared = prepare(snapshot, methodology=PATH_METHODOLOGY)
     exposures = _validate_economics(snapshot, prepared.positions, path, exposures)
     deterministic_growth = tuple(
         PositionGrowth(entry.position_id, entry.annual_effective_rate)

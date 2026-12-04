@@ -58,6 +58,10 @@ value. Aggregate balances, net worth, and savings rates are derived outputs.
 The [investment domain](INVESTMENT_DOMAIN.md) links modeled sleeves to these
 reported holdings and to effective opening valuations. Investment allocations
 and policies are resolved separately and add no authoritative positions.
+The [portfolio projection](PORTFOLIO_PROJECTION.md) evolves those sleeves
+inside the existing account and reconciles each closing total to it.
+Liquidation uses the financial plan's explicit funding route and account
+access alongside the investment withdrawal rule.
 
 ## Values and timing
 
