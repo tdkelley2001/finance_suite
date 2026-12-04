@@ -1,9 +1,8 @@
 # Economic paths and monthly execution
 
-M04A supplies immutable economic inputs for a single projection. The
-standard-library `moneylab.economics` package defines observations and how
-to construct paths. `moneylab.projection.path_execution` maps observations
-to financial positions and invokes the shared M03 monthly executor.
+The standard-library economic path contracts define immutable observations
+for a single projection. `moneylab.projection.path_execution` maps them to
+financial positions and invokes the shared M03 monthly executor.
 
 ## Observations, construction, and time alignment
 
@@ -37,6 +36,8 @@ treatments and no inflation.
   `AnnualRate` inputs. It uses the same effective-rate conversion and Decimal
   context as M03. Its methodology and annual generation assumptions are
   recorded separately from the realized monthly values.
+- `generate_economic_path()` realizes one indexed path from explicit
+  [stochastic economic parameters](STOCHASTIC_ECONOMICS.md).
 
 An execution requires the path start and horizon to match the financial
 snapshot exactly. Use `path.subpath(start_on, end_before)` for a shorter or
@@ -69,7 +70,8 @@ annual inflation assumption in path construction metadata. If there is a
 monthly inflation series, the driver starts the index at one at the analysis
 opening and multiplies by each month's realized factor. Real-dollar reporting
 requires this complete series. A run without inflation can produce nominal
-output. Each subpath uses its own opening purchasing-power basis.
+output. Each subpath uses its own opening purchasing-power basis. Generated
+paths must use the same currency as the financial snapshot.
 
 Path driver methodology is `realized-economic-path-monthly-projection`
 version `1.0.0`. The shared financial methodology is
@@ -97,6 +99,10 @@ ID and months retain calendar order. The path content ID is the SHA-256 hash
 of that JSON, including observations and provenance. The same realized values
 with different provenance have different IDs. No separate observation-only
 hash is used.
+
+Supplied and constant paths retain schema 1 and its serialized fields.
+Generated paths use schema 2 with an explicit generation reference.
+Both use the same realized observations and shared execution interfaces.
 
 `PathProjectionResult` schema 1 wraps the financial projection and an
 execution reference. The reference records the financial snapshot and
@@ -129,5 +135,6 @@ The [investment domain](INVESTMENT_DOMAIN.md) resolves a sleeve's direct,
 composite, or constant return. The [portfolio driver](PORTFOLIO_PROJECTION.md)
 uses realized observations with evolving sleeve values and retains the
 same exact path reference for replay. The M04A financial path driver still
-accepts direct and constant position exposures. Historical dataset
-conventions, stochastic generation, and simulation summaries are future work.
+accepts direct and constant position exposures. Tests of the
+[stochastic methodology](STOCHASTIC_ECONOMICS.md) verify common-path
+financial execution and separate the generator from any financial strategy.

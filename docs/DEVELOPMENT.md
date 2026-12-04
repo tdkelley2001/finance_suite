@@ -22,6 +22,9 @@ conventions and supported cases.
 `moneylab/economics/` defines immutable [realized economic paths](ECONOMIC_PATHS.md).
 `moneylab/projection/path_execution.py` maps series to positions and supplies
 economic inputs to the same monthly execution loop as M03.
+`moneylab/economics/stochastic.py` produces one indexed path using the
+[stochastic methodology](STOCHASTIC_ECONOMICS.md) and the existing NumPy pin.
+Loading paths and executing projections stay independent of NumPy.
 
 `moneylab/investment/` defines [investment inputs](INVESTMENT_DOMAIN.md),
 resolves opening sleeves and single-period returns, and derives portfolio

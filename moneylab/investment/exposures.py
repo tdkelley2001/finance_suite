@@ -103,6 +103,8 @@ class ReturnTreatment:
     def validate(self, currency: str, taxonomy: ExposureTaxonomy, path: EconomicPath | None) -> None:
         self.validate_convention(currency, taxonomy)
         if self.series:
+            if path is not None and path.generation_currency not in (None, currency):
+                raise ValueError("generated path currency must match the return currency")
             available = {} if path is None else {item.id: item.kind for item in path.series}
             for item in self.series:
                 if available.get(item.series_id) is not SeriesKind.INVESTMENT_RETURN:
