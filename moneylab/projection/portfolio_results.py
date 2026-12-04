@@ -3,16 +3,21 @@
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, localcontext
+from enum import Enum
 from hashlib import sha256
 
 from moneylab import _codec
 from moneylab.domain.values import Revision
 from moneylab.economics.rates import CALCULATION_CONTEXT
+from moneylab.investment.policy import RebalanceKind
 
 from .accounting import ZERO
 from .path_execution import PositionExposure
 from .readiness import METHODOLOGY, PORTFOLIO_METHODOLOGY
 from .results import MonthPeriod, ProjectionResult
+
+
+PORTFOLIO_RESULT_SCHEMA = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +80,42 @@ class InvestmentReconciliation:
     max_absolute_account_residual: Decimal
 
 
+class RebalanceReason(str, Enum):
+    CALENDAR = "calendar"
+    THRESHOLD = "threshold"
+
+
+@dataclass(frozen=True, slots=True)
+class SleeveRebalance:
+    sleeve_id: str
+    before: Decimal
+    target: Decimal
+    trade: Decimal
+    after: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class AccountRebalance:
+    account_id: str
+    policy_revision: Revision
+    kind: RebalanceKind
+    reasons: tuple[RebalanceReason, ...]
+    sleeves: tuple[SleeveRebalance, ...]
+    purchases: Decimal
+    sales: Decimal
+
+    @property
+    def one_way_traded_value(self) -> Decimal:
+        return self.purchases
+
+
 @dataclass(frozen=True, slots=True)
 class InvestmentMonth:
     period: MonthPeriod
     closing: InvestmentObservation
     effects: tuple[AccountInvestmentEffects, ...]
     reconciliation: InvestmentReconciliation
+    rebalances: tuple[AccountRebalance, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +130,7 @@ class PortfolioExecutionReference:
     other_exposures: tuple[PositionExposure, ...]
     execution_methodology: Revision = PORTFOLIO_METHODOLOGY
     financial_methodology: Revision = METHODOLOGY
-    result_schema_version: int = 1
+    result_schema_version: int = PORTFOLIO_RESULT_SCHEMA
 
     @property
     def content_id(self) -> str:
@@ -108,7 +143,7 @@ class PortfolioProjectionResult:
     execution: PortfolioExecutionReference
     opening: InvestmentObservation
     months: tuple[InvestmentMonth, ...]
-    schema_version: int = 1
+    schema_version: int = PORTFOLIO_RESULT_SCHEMA
 
     @property
     def execution_content_id(self) -> str:

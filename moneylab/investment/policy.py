@@ -1,4 +1,4 @@
-"""Validated policy inputs for future portfolio execution."""
+"""Validated policy inputs for portfolio execution."""
 
 from __future__ import annotations
 

@@ -130,9 +130,8 @@ leave room for later dated targets.
 
 - **Contributions** can use target, current, rebalancing-directed, or custom
   weights. Current allocation at zero balance needs explicit fallback weights
-  for readiness. The proposed rebalancing-directed method minimizes squared
-  dollar deviations from post-contribution targets, allocating the full
-  contribution without selling investments.
+  when a positive credit must be allocated. Directed contributions can use
+  the target with an opening or later zero balance.
 - **Withdrawals** can use proportional, rebalancing-directed, cash-first,
   or custom weights. Cash-first names a modeled cash-exposed sleeve and a
   non-cash-first secondary policy. Explicit allocations specify the intended
@@ -144,14 +143,13 @@ leave room for later dated targets.
   explicitly named months each calendar year. Absolute drift measures
   percentage points of allocation. Relative drift divides the deviation by
   target weight. For zero targets a relative rule must specify any positive
-  weight or a separate absolute threshold. A future triggered rebalance would
-  restore target weights.
+  weight or a separate absolute threshold. An activated rebalance uses
+  target amounts apportioned to the monetary grid.
 
 The three policies compose independently. Resolution validates their inputs.
-The [portfolio projection](PORTFOLIO_PROJECTION.md) executes target, current,
-and custom contributions and proportional or custom liquidation.
-Rebalancing-directed flows, cash-first liquidation, and automated
-rebalancing remain M04B3 work.
+The [portfolio projection methodology](PORTFOLIO_PROJECTION.md) defines
+the directed flow objectives, cash-first sequence, trigger comparisons,
+settlement timing, and rebalance results.
 
 ## Grouping, precedence, and reproduction
 

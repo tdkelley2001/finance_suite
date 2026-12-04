@@ -9,8 +9,9 @@ from moneylab.investment.exposures import realized_return
 from moneylab.investment.models import InvestmentMode
 from moneylab.investment.policy import ContributionKind, WithdrawalKind
 
-from .accounting import ZERO, ProjectionRangeError, ReconciliationError, money_round
-from .investment_allocation import apportion_runtime
+from .accounting import AMOUNT_LIMIT, MONEY_QUANTUM, ZERO, ProjectionRangeError, ReconciliationError, money_round
+from .investment_allocation import apportion_runtime, directed_allocation
+from .investment_rebalance import propose_rebalance
 from .portfolio_results import (
     AccountInvestmentEffects, AccountSleeves, InvestmentAmounts, InvestmentMonth, InvestmentObservation,
     InvestmentReconciliation, SleeveBalance, SleeveEffects,
@@ -97,6 +98,8 @@ def _credit(account, value, balances):
     if not value:
         return dict.fromkeys(balances, ZERO), None
     policy = account.policy.contribution
+    if policy.kind is ContributionKind.REBALANCE_DIRECTED:
+        return directed_allocation(value, balances, _weights(account.policy.target), withdrawal=False), None
     if policy.kind is ContributionKind.CURRENT:
         if any(balances.values()):
             return apportion_runtime(value, balances), None
@@ -111,6 +114,34 @@ def _credit(account, value, balances):
     return apportion_runtime(value, _weights(allocation)), None
 
 
+def _liquidate(account, rule, debit, available):
+    if not debit:
+        return dict.fromkeys(available, ZERO), ()
+    if rule.kind is WithdrawalKind.CASH_FIRST:
+        key = rule.cash_sleeve_id
+        cash = min(debit, available[key])
+        remaining = {**available, key: available[key] - cash}
+        allocation, issues = _liquidate(account, rule.secondary, debit - cash, remaining)
+        allocation[key] += cash
+        return allocation, issues
+    if rule.kind is WithdrawalKind.REBALANCE_DIRECTED:
+        return directed_allocation(debit, available, _weights(account.policy.target), withdrawal=True), ()
+
+    weights = _weights(rule.custom) if rule.kind is WithdrawalKind.CUSTOM else available
+    allocation = apportion_runtime(debit, weights)
+    issues = tuple(
+        ExecutionIssue(
+            "insufficient_sleeve_funding",
+            f"sleeve {key} has {available[key]} available but its liquidation requires {value}",
+            account.account_id, value - available[key],
+        )
+        for key, value in allocation.items() if value > available[key]
+    )
+    if issues and rule.kind is WithdrawalKind.PROPORTIONAL:
+        raise ReconciliationError("proportional liquidation exceeds a funded sleeve")
+    return allocation, issues
+
+
 def _settle_sleeves(account, opening, accrual, amounts):
     balances = _values(opening)
     external, issue = _credit(account, amounts.external_credits, balances)
@@ -120,21 +151,9 @@ def _settle_sleeves(account, opening, accrual, amounts):
                  for key, value in balances.items()}
     liquidated = dict.fromkeys(available, ZERO)
     if amounts.debits:
-        policy = account.policy.withdrawal
-        weights = _weights(policy.custom) if policy.kind is WithdrawalKind.CUSTOM else available
-        liquidated = apportion_runtime(amounts.debits, weights)
-    shortages = tuple(
-        ExecutionIssue(
-            "insufficient_sleeve_funding",
-            f"sleeve {key} has {available[key]} available but its liquidation requires {value}",
-            account.account_id, value - available[key],
-        )
-        for key, value in liquidated.items() if value > available[key]
-    )
-    if shortages:
-        if account.policy.withdrawal.kind is WithdrawalKind.PROPORTIONAL:
-            raise ReconciliationError("proportional liquidation exceeds a funded sleeve")
-        return None, (), shortages
+        liquidated, issues = _liquidate(account, account.policy.withdrawal, amounts.debits, available)
+        if issues:
+            return None, (), issues
 
     remaining = {key: value - liquidated[key] for key, value in available.items()}
     internal, issue = _credit(account, amounts.internal_credits, remaining)
@@ -166,6 +185,7 @@ def _account_postings(ledger, accounts):
 
 
 def _investment_posting(effect, change):
+    count = 1
     if effect.kind is EffectKind.ACCOUNT_RETURN:
         field, value = "investment_gain", change
     elif effect.kind is EffectKind.FUND_EXPENSE:
@@ -173,23 +193,48 @@ def _investment_posting(effect, change):
     elif effect.kind is EffectKind.ADVISORY_FEE:
         field, value = "advisory_fee", -change
     elif effect.kind is EffectKind.INCOME:
-        return "external_credits", change
-    elif change < ZERO:
-        return "debits", -change
+        field, value = "external_credits", change
+    elif effect.kind in {EffectKind.TRANSFER, EffectKind.CONTRIBUTION, EffectKind.WITHDRAWAL}:
+        count = 2
+        field, value = ("debits", -change) if change < ZERO else ("internal_credits", change)
+    elif effect.kind in {EffectKind.EXPENSE, EffectKind.INTEREST_PAID, EffectKind.PRINCIPAL_PAID}:
+        count = 1 if effect.kind is EffectKind.EXPENSE else 2
+        field, value = "debits", -change
     else:
-        return "internal_credits", change
-    if effect.amount != value or len(effect.postings) != 1:
-        raise ReconciliationError("investment economic effect disagrees with its financial posting")
+        raise ReconciliationError("unexpected financial effect kind on an investment account")
+    if effect.amount != value or len(effect.postings) != count or (field != "investment_gain" and value < ZERO):
+        raise ReconciliationError("investment effect disagrees with its financial posting")
     return field, value
 
 
-def _check_sleeves(before, after, effects):
+def _reconcile_trades(rebalance, sleeves):
+    if rebalance is None:
+        return {}
+    recorded = {row.sleeve_id: row for row in rebalance.sleeves}
+    if recorded.keys() != sleeves.keys() or len(recorded) != len(rebalance.sleeves):
+        raise ReconciliationError(f"{rebalance.account_id}: rebalancing sleeve catalogs differ")
+    for row in recorded.values():
+        values = (row.before, row.target, row.trade, row.after)
+        if (any(not isinstance(amount, Decimal) or not amount.is_finite()
+                or amount.copy_abs() >= AMOUNT_LIMIT or amount % MONEY_QUANTUM for amount in values)
+                or min(row.before, row.target, row.after) < ZERO
+                or row.before + row.trade != row.after or row.target != row.after):
+            raise ReconciliationError(f"{rebalance.account_id}/{row.sleeve_id}: invalid rebalancing trade")
+    purchases = _total(row.trade for row in recorded.values() if row.trade > ZERO)
+    sales = -_total(row.trade for row in recorded.values() if row.trade < ZERO)
+    if purchases != sales or (rebalance.purchases, rebalance.sales) != (purchases, sales):
+        raise ReconciliationError(f"{rebalance.account_id}: rebalancing purchases and sales do not reconcile")
+    return recorded
+
+
+def _check_sleeves(before, after, effects, rebalance):
     opening = {item.sleeve_id: item for item in before.sleeves}
     closing = {item.sleeve_id: item for item in after.sleeves}
     by_id = {item.sleeve_id: item.amounts for item in effects}
     if (opening.keys() != closing.keys() or opening.keys() != by_id.keys()
             or len(opening) != len(before.sleeves) or len(closing) != len(after.sleeves) or len(by_id) != len(effects)):
         raise ReconciliationError(f"{before.account_id}: sleeve reconciliation catalogs differ")
+    trades = _reconcile_trades(rebalance, closing)
     for key, sleeve in closing.items():
         start = opening[key]
         amounts = by_id[key]
@@ -201,18 +246,24 @@ def _check_sleeves(before, after, effects):
             raise ReconciliationError(f"{before.account_id}/{key}: invalid sleeve investment or effects")
         expected = (start.value + amounts.investment_gain - amounts.fund_expense - amounts.advisory_fee
                     + amounts.external_credits + amounts.internal_credits - amounts.debits)
+        if key in trades:
+            trade = trades[key]
+            if trade.before != expected or trade.after != sleeve.value:
+                raise ReconciliationError(f"{before.account_id}/{key}: rebalancing values disagree with settlement")
+            expected += trade.trade
         if not sleeve.value.is_finite() or sleeve.value < ZERO or sleeve.value != expected:
             raise ReconciliationError(f"{before.account_id}/{key}: sleeve balance does not reconcile")
 
 
-def reconcile_investments(opening, closing, effects, financial_closing, ledger):
+def reconcile_investments(opening, closing, effects, financial_closing, ledger, *, rebalances=()):
     """Verify sleeve equations and amounts against the independent financial postings."""
     before = {item.account_id: item for item in opening.accounts}
     after = {item.account_id: item for item in closing.accounts}
     accounts = {item.account_id: item for item in effects}
+    trades = {item.account_id: item for item in rebalances}
     if (before.keys() != after.keys() or not before.keys() <= accounts.keys()
             or len(before) != len(opening.accounts) or len(after) != len(closing.accounts)
-            or len(accounts) != len(effects)):
+            or len(accounts) != len(effects) or not trades.keys() <= after.keys() or len(trades) != len(rebalances)):
         raise ReconciliationError("investment reconciliation account catalogs differ")
     posted = _account_postings(ledger, accounts)
     for key, account in accounts.items():
@@ -220,7 +271,7 @@ def reconcile_investments(opening, closing, effects, financial_closing, ledger):
             raise ReconciliationError(f"{key}: investment effects do not reconcile to account postings")
         if key not in after:
             continue
-        _check_sleeves(before[key], after[key], account.sleeves)
+        _check_sleeves(before[key], after[key], account.sleeves, trades.get(key))
         for field in InvestmentAmounts.__dataclass_fields__:
             if _total(getattr(item.amounts, field) for item in account.sleeves) != getattr(account.amounts, field):
                 raise ReconciliationError(f"{key}: sleeve {field} does not reconcile to account effects")
@@ -304,9 +355,21 @@ class InvestmentSettlement:
             effects.append(AccountInvestmentEffects(key, amounts, sleeves))
         if issues:
             return None, tuple(issues)
-        observation = InvestmentObservation(draft.period.end_before, tuple(accounts))
-        reconciliation = reconcile_investments(self.current, observation, effects, financial_closing, ledger)
-        return InvestmentMonth(draft.period, observation, tuple(effects), reconciliation), ()
+        rebalances = []
+        closing_accounts = []
+        for account in accounts:
+            report = propose_rebalance(
+                account.account_id, draft.period, self.accounts[account.account_id].policy, _values(account),
+            )
+            if report is not None:
+                rebalances.append(report)
+                account = _with_values(account, {row.sleeve_id: row.after for row in report.sleeves})
+            closing_accounts.append(account)
+        observation = InvestmentObservation(draft.period.end_before, tuple(closing_accounts))
+        reconciliation = reconcile_investments(
+            self.current, observation, effects, financial_closing, ledger, rebalances=rebalances,
+        )
+        return InvestmentMonth(draft.period, observation, tuple(effects), reconciliation, tuple(rebalances)), ()
 
     def commit(self, month):
         self.current = month.closing
