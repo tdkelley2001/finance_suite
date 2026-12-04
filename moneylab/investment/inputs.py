@@ -8,7 +8,8 @@ from hashlib import sha256
 
 from moneylab import _codec
 from moneylab.domain.values import (
-    Revision, Source, Valuation, calendar_date, decimal_sum, decimal_value, distinct_records, identifier,
+    Revision, Source, SourceKind, Valuation, calendar_date, decimal_sum, decimal_value, distinct_records,
+    identifier, validate_source,
 )
 from moneylab.economics.rates import CALCULATION_CONTEXT
 
@@ -39,8 +40,10 @@ class ResolvedSleeve:
         decimal_value(self.amount, minimum=0)
         if self.disclosed_weight is not None:
             fraction(self.disclosed_weight)
-        if self.basis is OpeningBasis.FUTURE_DESTINATION and (self.amount or self.sleeve.holding_id is not None):
-            raise ValueError("future destinations must start empty and without a holding")
+        if self.basis is OpeningBasis.FUTURE_DESTINATION and (
+            self.amount or self.sleeve.holding_id is not None or self.disclosed_weight is not None
+        ):
+            raise ValueError("future destinations must start empty and without a holding or opening weight")
         if self.basis is OpeningBasis.REPORTED and self.sleeve.holding_id is None:
             raise ValueError("reported sleeves require a holding reference")
         if self.basis is OpeningBasis.HYPOTHETICAL and self.disclosed_weight is None:
@@ -96,6 +99,7 @@ class ResolvedAccount:
         if (not isinstance(self.mode, InvestmentMode) or not isinstance(self.valuation_source, Source)
                 or not isinstance(self.plan_source, Source)):
             raise ValueError("account investments require a mode, valuation source, and plan source")
+        validate_source(self.plan_source, SourceKind.USER_PLAN)
         annual_fee(self.annual_advisory_fee)
         decimal_value(self.unclassified_opening, minimum=0)
         sleeves = distinct_records(self.sleeves, ResolvedSleeve)
@@ -121,6 +125,8 @@ class ResolvedAccount:
         links = [item.sleeve.holding_id for item in sleeves if item.sleeve.holding_id is not None]
         if len(links) != len(set(links)):
             raise ValueError("resolved holding references must be unique within the account")
+        if sum(item.basis is OpeningBasis.UNCLASSIFIED for item in sleeves) > 1:
+            raise ValueError("an account can have at most one explicit residual sleeve")
         hypothetical = [item for item in sleeves if item.basis is OpeningBasis.HYPOTHETICAL]
         if hypothetical and (len(hypothetical) != len(sleeves)
                              or decimal_sum(item.disclosed_weight for item in hypothetical) != 1
@@ -197,7 +203,37 @@ class ResolvedInvestmentInputs:
             raise ValueError("resolved investments require accounts in one projection currency")
         if any(account.opening.as_of > self.start_on for account in accounts):
             raise ValueError("opening valuations cannot be dated after investment analysis starts")
+        self._validate_provenance()
         self._validate_treatments()
+
+    def _validate_provenance(self):
+        overrides = {Source(SourceKind.LOCAL_OVERRIDE)}
+        if self.scenario_revision is not None:
+            overrides.add(Source(SourceKind.SCENARIO_OVERRIDE, self.scenario_revision))
+        return_layers = set(overrides)
+        if self.preset_revision is not None:
+            return_layers.add(Source(SourceKind.PRESET, self.preset_revision))
+        if self.defaults_revision is not None:
+            return_layers.add(Source(SourceKind.RESEARCH_DEFAULT, self.defaults_revision))
+
+        baseline = Source(SourceKind.USER_PLAN, self.plan_revision)
+        for model in self.investments:
+            if model.return_source not in return_layers | {model.investment.source or baseline}:
+                raise ValueError(f"{model.id}: return source must match a recorded investment layer")
+        for account in self.accounts:
+            if account.mode is InvestmentMode.AGGREGATE:
+                if account.aggregate_return_source not in return_layers | {account.plan_source}:
+                    raise ValueError(f"{account.account_id}: return source must match a recorded investment layer")
+                continue
+            if account.sleeves[0].basis is OpeningBasis.HYPOTHETICAL:
+                if account.allocation_source not in overrides:
+                    raise ValueError(f"{account.account_id}: hypothetical allocation requires a recorded override source")
+            elif account.allocation_source.kind not in {SourceKind.USER_FACT, SourceKind.EXTERNAL_DATA}:
+                raise ValueError(f"{account.account_id}: reported allocation requires a factual source")
+            if account.policy is not None and account.policy_source not in overrides | {
+                account.policy.source or account.plan_source,
+            }:
+                raise ValueError(f"{account.account_id}: policy source must match a recorded investment layer")
 
     def _validate_treatments(self):
         by_id = {item.id: item.investment.treatment for item in self.investments}

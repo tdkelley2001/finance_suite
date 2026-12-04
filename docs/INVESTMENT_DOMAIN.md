@@ -175,17 +175,33 @@ supplied research-default precedence. Presets and defaults fill treatments
 for already modeled targets and cannot replace holdings, allocations, or
 policy. No forecasts or default allocations are bundled.
 
+Every applicable supplied layer is checked before precedence can hide it.
+The checks cover eligible account and investment IDs, policy destinations
+and required inputs, complete hypothetical allocations, taxonomy exposure
+references, return currency, and compatibility with retained fund and
+advisory fees. An unused alternative can differ from the winner and can
+reference series that are absent from the selected path. Series availability,
+consistent conventions for shared series, cash exposure for the selected
+cash-first destination, and compatibility with financial snapshot growth
+are checked using the effective inputs.
+
 The immutable resolved input records the financial snapshot ID and schema,
 taxonomy, relevant investment and sleeve identities, valuation, account plan
 and allocation sources, opening values, policy and return origins, modeled
-fees, and selected path ID and schema when applicable. It uses schema 1 and the MoneyLab
-canonical JSON and SHA-256 content identity convention. Retain the actual
-financial snapshot and path with the resolved investment input for replay.
-`validate_investment_sources()` checks these references, the account opening
-values, and referenced return series after reloading inputs.
-A ticker, catalog label, result hash, or revision alone cannot reproduce
-an observation. Investment inputs are linked records and leave the financial
-snapshot schema unchanged.
+fees, and selected path ID and schema when applicable. Schema 1 keeps the
+same fields, canonical JSON, and SHA-256 content identity convention. Retain
+the financial snapshot and path alongside the resolved input for replay.
+Reloaded records must carry allocation, policy, and return origins
+consistent with their recorded source references. `validate_investment_sources()`
+checks the snapshot and path references, financial scenario, effective
+valuation and its origin, growth assumptions, and effective return series.
+It uses the opening allocation rules above to verify holding links, reported
+amounts and weights, modeled and unmodeled residuals, and zero-valued future
+destinations. For a hypothetical opening, it verifies the amounts against
+the complete declared weights and the effective balance. Portfolio summaries
+apply the financial checks before using investment inputs. Content hashes
+identify linked records for replay. The accuracy and authorship of supplied
+facts require external evidence. The financial snapshot schema is unchanged.
 
 Structural validity allows incomplete holdings and balances. Resolution
 checks the applicable scope, links, mappings, currencies, amounts, and
@@ -197,10 +213,21 @@ funding, and the financial inputs using the shared executor.
 
 ## Validation and M04B2 boundary
 
-`tests/test_investment_domain.py` covers independent opening-dollar, composite
-return, portfolio-group, cost, policy, and scenario cases. M04B2 must carry
-end-of-month sleeve balances forward, compute returns from evolving sleeve
-dollars, resolve fee and activity effects, and reconcile the sum of sleeves
-to the authoritative account at the shared monthly posting boundary. Fixed
-opening weights cannot substitute for evolving values. M04B3 and later
-methodologies can extend policy behavior using explicit dated inputs.
+`tests/test_investment_domain.py` covers opening dollars, composite returns,
+grouping, costs, policies, scenarios, superseded layers, and reloaded inputs.
+
+M04B2 must carry end-of-month sleeve balances forward, compute returns from
+evolving sleeve dollars, and reconcile their sum to the authoritative account
+balance at each shared monthly settlement. Separately modeled fund expenses
+and advisory fees must remain identifiable economic effects. Liquidation must
+follow explicit account-level funding and access rules. Commit sleeve and
+financial account state together only when the full monthly settlement
+succeeds. A current-allocation contribution must use its explicit fallback
+if the portfolio reaches zero during execution, including after opening.
+Groups remain analytical views. Each account is executed once even if it
+belongs to multiple groups.
+
+The resolved input continues to bind to the exact realized path. Future
+simulation orchestration could resolve path-independent strategy inputs once
+and bind them separately to each realized path. Later milestones can also
+extend policy behavior using explicit dated inputs.

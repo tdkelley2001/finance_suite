@@ -171,7 +171,10 @@ class InvestmentPolicy:
                 and threshold.zero_target is None):
             raise ValueError("relative drift requires an explicit rule for zero-target sleeves")
 
-    def validate_destinations(self, sleeve_ids: set[str], cash_sleeve_ids: set[str]) -> None:
+    def validate_destinations(
+        self, sleeve_ids: set[str], cash_sleeve_ids: set[str] | None = None,
+    ) -> None:
+        """Check sleeve references, and cash eligibility when returns are selected."""
         allocations = [self.target]
         if self.contribution is not None:
             allocations.extend((self.contribution.custom, self.contribution.zero_balance_fallback))
@@ -179,7 +182,9 @@ class InvestmentPolicy:
             for rule in self.withdrawal.rules():
                 allocations.append(rule.custom)
                 if rule.kind is WithdrawalKind.CASH_FIRST:
-                    if rule.cash_sleeve_id not in cash_sleeve_ids:
+                    if rule.cash_sleeve_id not in sleeve_ids:
+                        raise ValueError("cash-first references an unknown sleeve")
+                    if cash_sleeve_ids is not None and rule.cash_sleeve_id not in cash_sleeve_ids:
                         raise ValueError("cash-first requires an explicitly cash-exposed sleeve")
                     if rule.secondary.custom is not None and any(
                         item.sleeve_id == rule.cash_sleeve_id and item.weight

@@ -14,7 +14,7 @@ from moneylab.economics.rates import CALCULATION_CONTEXT
 from .allocation import apportion
 from .inputs import OpeningBasis, ResolvedInvestmentInputs
 from .models import InvestmentMode
-from .resolve import scoped_accounts
+from .resolve import scoped_accounts, validate_investment_snapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,11 +84,11 @@ def summarize_portfolio(
     scoped = scoped_accounts(profile, subject)
     if not set(group.account_ids) <= scoped.keys():
         raise ValueError("portfolio groups require existing in-scope, fully covered accounts")
-    if investments is not None and (
-        not isinstance(investments, ResolvedInvestmentInputs) or not isinstance(financial, ResolvedAnalysis)
-        or investments.snapshot_content_id != financial.content_id
-    ):
-        raise ValueError("investment allocations must match the financial snapshot")
+    if investments is not None:
+        if (not isinstance(investments, ResolvedInvestmentInputs) or not isinstance(financial, ResolvedAnalysis)
+                or investments.snapshot_content_id != financial.content_id):
+            raise ValueError("investment allocations must match the financial snapshot")
+        validate_investment_snapshot(investments, financial)
 
     models = {} if investments is None else {item.id: item.investment.treatment for item in investments.investments}
     allocations = {} if investments is None else {item.account_id: item for item in investments.accounts}
@@ -107,8 +107,6 @@ def summarize_portfolio(
         if account is None:
             by_exposure[None].append(valuation.amount)
             continue
-        if account.opening != valuation:
-            raise ValueError("resolved sleeve totals must use the snapshot opening valuation")
         if account.mode is InvestmentMode.AGGREGATE:
             by_exposure[None].append(valuation.amount)
             continue

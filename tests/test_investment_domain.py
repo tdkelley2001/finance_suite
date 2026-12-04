@@ -374,6 +374,101 @@ class InvestmentPolicyTests(unittest.TestCase):
 
 
 class InvestmentConfigurationTests(unittest.TestCase):
+    def test_superseded_baseline_and_scenario_policies_still_require_known_destinations(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(70000, 30000))
+        winning = InvestmentPolicy(Revision("local-policy", "1"), weights(equity=".6", bond=".4"))
+        local = InvestmentOverrides([AccountInvestmentOverride("brokerage", policy=winning)])
+        wrong = replace(winning, target=weights(equity=".7", unknown=".3"))
+        plan = plan_for(modeled_account(policy=wrong))
+        with self.assertRaisesRegex(ValueError, "every modeled sleeve"):
+            resolve_investments(financial(source), plan, local=local)
+
+        scenario = Scenario(Revision("alternate", "1"), "Alternative", "profile")
+        snap = financial(source, scenario=scenario)
+        plan = plan_for(modeled_account())
+        wrong_cash = InvestmentPolicy(Revision("wrong-cash", "1"), withdrawal=WithdrawalPolicy(
+            WithdrawalKind.CASH_FIRST, cash_sleeve_id="unknown",
+            secondary=WithdrawalPolicy(WithdrawalKind.PROPORTIONAL),
+        ))
+        for policy, message in ((wrong, "every modeled sleeve"), (wrong_cash, "unknown sleeve")):
+            with self.subTest(policy=policy):
+                saved = InvestmentScenario(scenario.revision, plan.revision.id, InvestmentOverrides([
+                    AccountInvestmentOverride("brokerage", policy=policy),
+                ]))
+                with self.assertRaisesRegex(ValueError, message):
+                    resolve_investments(snap, plan, scenario=saved, local=local)
+
+    def test_superseded_return_layers_reject_invalid_taxonomy_currency_and_costs(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(70000, 30000))
+        scenario = Scenario(Revision("alternate", "1"), "Alternative", "profile")
+        snap = financial(source, scenario=scenario)
+        base = plan_for(modeled_account(fee=D(".005")))
+        stocks = next(item for item in base.investments if item.id == "stocks")
+        stocks = replace(stocks, annual_fund_expense=D(".01"))
+        base = replace(base, investments=[stocks if item.id == "stocks" else item for item in base.investments])
+        local = InvestmentOverrides(returns=[ReturnOverride(ReturnTarget.INVESTMENT, "stocks", constant(0))])
+        unknown = direct("missing-exposure", series="alternate-series")
+        wrong_currency = direct(convention=ReturnConvention("EUR"))
+        net_fund = constant(0, convention=ReturnConvention("USD", [CostKind.FUND_EXPENSE]))
+        net_advisory = constant(0, convention=ReturnConvention("USD", [CostKind.ADVISORY_FEE]))
+        for layer, treatment, message in (
+            ("baseline", unknown, "unknown economic exposure"),
+            ("scenario", wrong_currency, "projection currency USD"),
+            ("preset", net_fund, "fund_expense would double count"),
+            ("research_defaults", net_advisory, "advisory_fee would double count"),
+        ):
+            with self.subTest(layer=layer):
+                plan, kwargs = base, {}
+                entry = ReturnOverride(ReturnTarget.INVESTMENT, "stocks", treatment)
+                if layer == "baseline":
+                    plan = replace(base, investments=[
+                        replace(item, treatment=treatment) if item.id == "stocks" else item
+                        for item in base.investments
+                    ])
+                elif layer == "scenario":
+                    kwargs[layer] = InvestmentScenario(scenario.revision, base.revision.id,
+                                                       InvestmentOverrides(returns=[entry]))
+                else:
+                    kwargs[layer] = InvestmentReturnPreset(Revision(layer, "1"), [entry])
+                with self.assertRaisesRegex(ValueError, message):
+                    resolve_investments(snap, plan, local=local, **kwargs)
+
+    def test_valid_unselected_returns_do_not_require_selected_path_series_or_cash_treatment(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(70000, 30000))
+        scenario = Scenario(Revision("alternate", "1"), "Alternative", "profile")
+        snap = financial(source, scenario=scenario)
+        cash_first = InvestmentPolicy(Revision("cash-policy", "1"), withdrawal=WithdrawalPolicy(
+            WithdrawalKind.CASH_FIRST, cash_sleeve_id="equity",
+            secondary=WithdrawalPolicy(WithdrawalKind.PROPORTIONAL),
+        ))
+        selected = InvestmentPolicy(Revision("selected-policy", "1"),
+                                    withdrawal=WithdrawalPolicy(WithdrawalKind.PROPORTIONAL))
+        plan = plan_for(modeled_account(policy=cash_first), investments=[
+            Investment("stocks", "Model", treatment=direct("cash", series="historical-cash")),
+            Investment("bonds", "Bonds", treatment=constant(exposure=BOND_ID)),
+        ])
+        saved = InvestmentScenario(scenario.revision, plan.revision.id, InvestmentOverrides(
+            [AccountInvestmentOverride("brokerage", policy=cash_first)],
+            [ReturnOverride(ReturnTarget.INVESTMENT, "stocks", direct("cash", series="scenario-cash"))],
+        ))
+        local = InvestmentOverrides(
+            [AccountInvestmentOverride("brokerage", policy=selected)],
+            [ReturnOverride(ReturnTarget.INVESTMENT, "stocks", direct())],
+        )
+        preset = InvestmentReturnPreset(Revision("preset", "1"), [
+            ReturnOverride(ReturnTarget.INVESTMENT, "stocks", direct(series="preset-investments")),
+        ])
+        defaults = InvestmentReturnPreset(Revision("research", "1"), [
+            ReturnOverride(ReturnTarget.INVESTMENT, "stocks", constant(".07", EQUITY_ID)),
+        ])
+        path = explicit_path((MARKET, [".1"]))
+        resolved = resolve_investments(snap, plan, path=path, scenario=saved, local=local,
+                                       preset=preset, research_defaults=defaults)
+        self.assertEqual(resolved.accounts[0].policy, selected)
+        self.assertEqual(resolved.investments[1].investment.treatment, direct())
+        with self.assertRaisesRegex(ValueError, "scenario-cash must identify"):
+            resolve_investments(snap, plan, path=path, scenario=saved, preset=preset)
+
     def test_saved_and_local_layers_override_fields_without_mutating_baselines(self):
         source = replace(account("brokerage", 100000), holdings=holdings(70000, 30000))
         baseline_policy = InvestmentPolicy(Revision("original-policy", "1"), weights(equity=".6", bond=".4"))
@@ -496,6 +591,144 @@ class InvestmentConfigurationTests(unittest.TestCase):
         reopened["accounts"][0]["sleeves"][0]["amount"] = "99"
         with self.assertRaisesRegex(ValueError, "do not reconcile"):
             ResolvedInvestmentInputs.from_json(json.dumps(reopened))
+
+
+class InvestmentReplayTests(unittest.TestCase):
+    @staticmethod
+    def reload_with(inputs, edit):
+        wire = json.loads(inputs.to_json())
+        edit(wire)
+        return ResolvedInvestmentInputs.from_json(json.dumps(wire))
+
+    def test_reload_rejects_reported_dollars_that_still_sum_to_the_account_total(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(60000, 40000))
+        snap = financial(source)
+        inputs = resolve_investments(snap, plan_for(modeled_account()))
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(inputs.to_json()), snap)
+
+        def shift(wire):
+            bond, equity = wire["accounts"][0]["sleeves"]
+            bond["amount"], equity["amount"] = "70000", "30000"
+
+        changed = self.reload_with(inputs, shift)
+        self.assertEqual(sum(s.amount for s in changed.accounts[0].sleeves), 100000)
+        with self.assertRaisesRegex(ValueError, "must match reported holdings"):
+            validate_investment_sources(changed, snap)
+        group = PortfolioGroup(Revision("investments", "1"), "Investments", ("brokerage",))
+        with self.assertRaisesRegex(ValueError, "must match reported holdings"):
+            summarize_portfolio(group, snap, investments=changed)
+
+        replaced_link = self.reload_with(inputs, lambda wire: wire["accounts"][0]["sleeves"][0]["sleeve"].update(
+            {"holding_id": "elsewhere"},
+        ))
+        with self.assertRaisesRegex(ValueError, "unknown holding"):
+            validate_investment_sources(replaced_link, snap)
+
+    def test_reload_reapportions_reported_weights_and_explicit_or_untreated_residual(self):
+        source = replace(account("brokerage", ".00000003"), holdings=holdings(".5", ".5", by_weight=True))
+        snap = financial(source)
+        inputs = resolve_investments(snap, plan_for(modeled_account()))
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(inputs.to_json()), snap)
+        bond, equity = inputs.accounts[0].sleeves
+        self.assertEqual((bond.amount, equity.amount), (D(".00000002"), D(".00000001")))
+        for wrong in ((replace(bond, amount=equity.amount), replace(equity, amount=bond.amount)),
+                      (replace(bond, disclosed_weight=D(".49")), equity)):
+            with self.subTest(wrong=wrong):
+                changed = replace(inputs, accounts=[replace(inputs.accounts[0], sleeves=wrong)])
+                with self.assertRaisesRegex(ValueError, "must match reported holdings"):
+                    validate_investment_sources(changed, snap)
+
+        source = replace(account("brokerage", 100000), holdings=holdings(50000, 30000))
+        snap = financial(source)
+        for treated in (False, True):
+            inputs = resolve_investments(snap, plan_for(modeled_account(residual=treated)))
+            validate_investment_sources(ResolvedInvestmentInputs.from_json(inputs.to_json()), snap)
+            account_record = inputs.accounts[0]
+            shifted = [replace(item, amount=item.amount + D(1000)) if item.id == "bond"
+                       else replace(item, amount=item.amount - D(1000)) if item.id == "remainder" else item
+                       for item in account_record.sleeves]
+            changed = replace(inputs, accounts=[replace(
+                account_record, sleeves=shifted, unclassified_opening=D(0) if treated else D(19000),
+            )])
+            with self.subTest(treated=treated), self.assertRaisesRegex(ValueError, "must match reported holdings"):
+                validate_investment_sources(changed, snap)
+
+        malformed = replace(inputs.accounts[0].sleeves[-1].sleeve, id="second-residual")
+        with self.assertRaisesRegex(ValueError, "at most one explicit residual"):
+            replace(inputs.accounts[0], sleeves=[
+                *inputs.accounts[0].sleeves, replace(inputs.accounts[0].sleeves[-1], sleeve=malformed, amount=D(0)),
+            ])
+
+    def test_reload_distinguishes_hypothetical_weights_from_reported_composition(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(60000, 40000))
+        snap = financial(source)
+        plan = plan_for(modeled_account())
+        local = InvestmentOverrides([AccountInvestmentOverride("brokerage", weights(equity=".3", bond=".7"))])
+        inputs = resolve_investments(snap, plan, local=local)
+        self.assertEqual(sleeve_values(inputs), {"equity": 30000, "bond": 70000})
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(inputs.to_json()), snap)
+        bond, equity = inputs.accounts[0].sleeves
+        wrong = (replace(bond, amount=D(40000)), replace(equity, amount=D(60000)))
+        altered = replace(inputs, accounts=[replace(inputs.accounts[0], sleeves=wrong)])
+        with self.assertRaisesRegex(ValueError, "must match hypothetical weights"):
+            validate_investment_sources(altered, snap)
+        with self.assertRaisesRegex(ValueError, "hypothetical allocation requires"):
+            self.reload_with(inputs, lambda wire: wire["accounts"][0]["allocation_source"].update(
+                {"kind": "user_fact"},
+            ))
+
+    def test_reload_accepts_zero_destinations_and_checks_snapshot_growth_in_both_modes(self):
+        profile_record = profile(account("brokerage", 0))
+        snap = snapshot(profile_record, rates={})
+        growth = snapshot(profile_record, rates={"brokerage": ".1"})
+        detail = resolve_investments(snap, plan_for(modeled_account(has_reported=False)))
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(detail.to_json()), snap)
+        with self.assertRaisesRegex(ValueError, "future destinations must start empty"):
+            self.reload_with(detail, lambda wire: wire["accounts"][0]["sleeves"][0].update(
+                {"disclosed_weight": "0"},
+            ))
+        with self.assertRaisesRegex(ValueError, "detailed sleeves conflict"):
+            validate_investment_sources(replace(detail, snapshot_content_id=growth.content_id), growth)
+        aggregate = AccountInvestmentPlan("brokerage", InvestmentMode.AGGREGATE, aggregate_return=constant(".1"))
+        matching = resolve_investments(growth, plan_for(aggregate))
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(matching.to_json()), growth)
+        conflicting = replace(matching, accounts=[replace(matching.accounts[0], aggregate_return=constant(0))])
+        with self.assertRaisesRegex(ValueError, "aggregate return conflicts"):
+            validate_investment_sources(conflicting, growth)
+
+    def test_reload_checks_scenario_and_effective_source_references(self):
+        source = replace(account("brokerage", 100000), holdings=holdings(60000, 40000))
+        scenario = Scenario(Revision("alternate", "1"), "Alternative", "profile")
+        snap = financial(source, scenario=scenario)
+        plan = plan_for(modeled_account())
+        policy = InvestmentPolicy(Revision("alternate-policy", "1"), weights(equity=".3", bond=".7"))
+        saved = InvestmentScenario(scenario.revision, plan.revision.id, InvestmentOverrides(
+            [AccountInvestmentOverride("brokerage", weights(equity=".3", bond=".7"), policy)],
+            [ReturnOverride(ReturnTarget.INVESTMENT, "stocks", constant(".07"))],
+        ))
+        inputs = resolve_investments(snap, plan, scenario=saved)
+        validate_investment_sources(ResolvedInvestmentInputs.from_json(inputs.to_json()), snap)
+        for name, message in (("policy_source", "policy source"), ("allocation_source", "override source")):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                self.reload_with(inputs, lambda wire: wire["accounts"][0][name]["reference"].update({"version": "2"}))
+        with self.assertRaisesRegex(ValueError, "return source"):
+            self.reload_with(inputs, lambda wire: wire["investments"][1]["return_source"]["reference"].update(
+                {"version": "2"},
+            ))
+        with self.assertRaisesRegex(ValueError, "opening valuation source"):
+            changed = self.reload_with(inputs, lambda wire: wire["accounts"][0]["valuation_source"]["reference"].update(
+                {"version": "2"},
+            ))
+            validate_investment_sources(changed, snap)
+
+        def replace_scenario(wire):
+            wire["scenario_revision"]["version"] = "2"
+            for key in ("allocation_source", "policy_source"):
+                wire["accounts"][0][key]["reference"]["version"] = "2"
+            wire["investments"][1]["return_source"]["reference"]["version"] = "2"
+
+        with self.assertRaisesRegex(ValueError, "scenario revision must match"):
+            validate_investment_sources(self.reload_with(inputs, replace_scenario), snap)
 
 
 class PortfolioGroupingTests(unittest.TestCase):
