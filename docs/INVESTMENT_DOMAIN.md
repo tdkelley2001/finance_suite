@@ -176,9 +176,9 @@ for already modeled targets and cannot replace holdings, allocations, or
 policy. No forecasts or default allocations are bundled.
 
 The immutable resolved input records the financial snapshot ID and schema,
-taxonomy, relevant investment and sleeve identities, valuation and allocation
-sources, opening values, policy and return origins, modeled fees, and selected
-path ID and schema when applicable. It uses schema 1 and the MoneyLab
+taxonomy, relevant investment and sleeve identities, valuation, account plan
+and allocation sources, opening values, policy and return origins, modeled
+fees, and selected path ID and schema when applicable. It uses schema 1 and the MoneyLab
 canonical JSON and SHA-256 content identity convention. Retain the actual
 financial snapshot and path with the resolved investment input for replay.
 `validate_investment_sources()` checks these references, the account opening

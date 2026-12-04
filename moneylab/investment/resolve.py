@@ -180,14 +180,15 @@ def resolve_investments(
         key = item.account_id
         account = accounts[key]
         valuation = opening[key]
-        factual_source = account.source or Source(SourceKind.USER_FACT, profile.revision)
+        factual_source = account.source or profile.source or Source(SourceKind.USER_FACT, profile.revision)
         valuation_source = financial_origins.get(position_valuation_field(key), factual_source)
+        plan_source = item.source or baseline_source
         if item.mode is InvestmentMode.AGGREGATE:
             treatment, source = returns[(ReturnTarget.ACCOUNT, key)]
             if key in deterministic and treatment.annual_effective_rate != deterministic[key]:
                 raise ValueError(f"{key}: aggregate return conflicts with financial snapshot growth")
             resolved.append(ResolvedAccount(
-                key, valuation, valuation_source, item.mode, unclassified_opening=valuation.amount,
+                key, valuation, valuation_source, item.mode, plan_source, unclassified_opening=valuation.amount,
                 aggregate_return=treatment, aggregate_return_source=source,
                 annual_advisory_fee=item.annual_advisory_fee,
             ))
@@ -201,7 +202,8 @@ def resolve_investments(
             )
             sleeves, residual = _opening_sleeves(item, account, valuation.amount, allocation)
             resolved.append(ResolvedAccount(
-                key, valuation, valuation_source, item.mode, sleeves, residual, allocation_source,
+                key, valuation, valuation_source, item.mode, plan_source,
+                sleeves=sleeves, unclassified_opening=residual, allocation_source=allocation_source,
                 annual_advisory_fee=item.annual_advisory_fee, policy=policy, policy_source=policy_source,
             ))
     return ResolvedInvestmentInputs(

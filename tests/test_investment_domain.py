@@ -11,7 +11,7 @@ import unittest
 
 from moneylab.configuration.models import AnalysisOverrides, PositionValuationOverride, Scenario
 from moneylab.domain.profile import AssetClass, Holding, Owner, Ownership
-from moneylab.domain.values import Revision, SourceKind, Valuation
+from moneylab.domain.values import Revision, Source, SourceKind, Valuation
 from moneylab.economics import EconomicSeries, SeriesKind
 from moneylab.investment.allocation import Allocation, SleeveWeight
 from moneylab.investment.exposures import CostKind, ReturnConvention, ReturnTreatment, SeriesExposure, realized_return
@@ -255,10 +255,13 @@ class ReturnResolutionTests(unittest.TestCase):
         stock = Investment("stocks", "Stocks", treatment=constant(".07", EQUITY_ID, net_fund))
         bonds = Investment("bonds", "Bonds", treatment=constant(".04", BOND_ID),
                            annual_fund_expense=D(".0005"))
-        plan = plan_for(modeled_account(fee=D(".005")), investments=[stock, bonds])
+        fee_source = Source(SourceKind.EXTERNAL_DATA, Revision("fee-schedule", "2"))
+        plan = plan_for(replace(modeled_account(fee=D(".005")), source=fee_source), investments=[stock, bonds])
         snap = financial(source)
         result = resolve_investments(snap, plan)
         self.assertEqual(result.accounts[0].annual_advisory_fee, D(".005"))
+        self.assertEqual(result.accounts[0].plan_source, fee_source)
+        self.assertEqual(ResolvedInvestmentInputs.from_json(result.to_json()).accounts[0].plan_source, fee_source)
         self.assertEqual(result.investments[0].investment.annual_fund_expense, D(".0005"))
         self.assertEqual(result.investments[1].investment.treatment.convention.embedded_costs, (CostKind.FUND_EXPENSE,))
         self.assertEqual(result.accounts[0].opening.amount, 100000)

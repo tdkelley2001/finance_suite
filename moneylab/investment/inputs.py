@@ -79,6 +79,7 @@ class ResolvedAccount:
     opening: Valuation
     valuation_source: Source
     mode: InvestmentMode
+    plan_source: Source
     sleeves: tuple[ResolvedSleeve, ...] = ()
     unclassified_opening: Decimal = ZERO
     allocation_source: Source | None = None
@@ -92,8 +93,9 @@ class ResolvedAccount:
         identifier(self.account_id)
         if not isinstance(self.opening, Valuation) or self.opening.amount is None:
             raise ValueError("investment inputs require a known opening valuation")
-        if not isinstance(self.mode, InvestmentMode) or not isinstance(self.valuation_source, Source):
-            raise ValueError("account investments require a mode and valuation source")
+        if (not isinstance(self.mode, InvestmentMode) or not isinstance(self.valuation_source, Source)
+                or not isinstance(self.plan_source, Source)):
+            raise ValueError("account investments require a mode, valuation source, and plan source")
         annual_fee(self.annual_advisory_fee)
         decimal_value(self.unclassified_opening, minimum=0)
         sleeves = distinct_records(self.sleeves, ResolvedSleeve)
