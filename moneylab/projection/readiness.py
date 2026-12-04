@@ -17,7 +17,7 @@ from .results import ExecutionIssue, MonthPeriod
 
 METHODOLOGY = Revision("deterministic-monthly-projection", "1.0.0")
 PATH_METHODOLOGY = Revision("realized-economic-path-monthly-projection", "1.0.0")
-PORTFOLIO_METHODOLOGY = Revision("portfolio-monthly-projection", "1.0.0")
+PORTFOLIO_METHODOLOGY = Revision("portfolio-monthly-projection", "2.0.0")
 Position = Account | Asset | Liability
 
 

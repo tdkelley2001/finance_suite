@@ -375,24 +375,23 @@ class PortfolioSettlementTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectionReadinessError, "credits require"):
             project_portfolio(financial, inputs(financial))
 
-    def test_deferred_policies_are_rejected_even_without_flows(self):
+    def test_new_policies_are_accepted_without_inventing_flows(self):
         financial = snapshot(profile(brokerage(70, 30)), rates={})
         target = weights(equity=".7", bond=".3")
         cases = [
-            (policy(target=target, contribution=ContributionPolicy(ContributionKind.REBALANCE_DIRECTED)),
-             "unsupported_contribution_policy"),
-            (policy(target=target, withdrawal=WithdrawalPolicy(WithdrawalKind.REBALANCE_DIRECTED)),
-             "unsupported_withdrawal_policy"),
-            (policy(target=target, rebalance=RebalancePolicy(RebalanceKind.CALENDAR, calendar_months=(1,))),
-             "unsupported_rebalancing"),
+            (policy(target=target, contribution=ContributionPolicy(ContributionKind.REBALANCE_DIRECTED)), 0),
+            (policy(target=target, withdrawal=WithdrawalPolicy(WithdrawalKind.REBALANCE_DIRECTED)), 0),
+            (policy(target=target, rebalance=RebalancePolicy(RebalanceKind.CALENDAR, calendar_months=(1,))), 1),
         ]
         cash_first = policy(withdrawal=WithdrawalPolicy(WithdrawalKind.CASH_FIRST, cash_sleeve_id="bond",
                                                        secondary=WithdrawalPolicy(WithdrawalKind.PROPORTIONAL)))
-        for rule, code in cases + [(cash_first, "unsupported_withdrawal_policy")]:
+        for rule, evaluations in cases + [(cash_first, 0)]:
             resolved = inputs(financial, investment_policy=rule, holdings_model=model(bonds=constant(exposure="cash")))
-            with self.assertRaises(ProjectionReadinessError) as raised:
-                project_portfolio(financial, resolved)
-            self.assertEqual(raised.exception.issues[0].code, code)
+            result = project_portfolio(financial, resolved)
+            self.assertEqual(result.projection.months[0].effects, ())
+            self.assertEqual(sleeve_values(result), {"equity": 70, "bond": 30})
+            self.assertEqual(len(result.months[0].rebalances), evaluations)
+            self.assertTrue(all(item.one_way_traded_value == 0 for item in result.months[0].rebalances))
 
     def test_independent_reconciliation_rejects_offsetting_sleeve_errors_and_bad_postings(self):
         financial = snapshot(profile(brokerage(70, 30)), rates={})
@@ -537,7 +536,7 @@ class PortfolioBoundaryTests(unittest.TestCase):
                                    path=EconomicPath.from_json(old[3]))
         self.assertEqual(first.to_json(), replay.to_json())
         self.assertEqual(first.execution_content_id, replay.execution_content_id)
-        self.assertEqual(json.loads(first.to_json())["execution"]["result_schema_version"], 1)
+        self.assertEqual(json.loads(first.to_json())["execution"]["result_schema_version"], 2)
         with self.assertRaises(FrozenInstanceError):
             first.opening.accounts[0].sleeves[0].value = 0
 

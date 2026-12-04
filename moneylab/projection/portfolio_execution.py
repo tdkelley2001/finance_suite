@@ -13,7 +13,6 @@ from moneylab.economics import EconomicPath, EconomicPathError, SeriesKind
 from moneylab.economics.rates import CALCULATION_CONTEXT, ONE, monthly_effective_rate
 from moneylab.investment.inputs import OpeningBasis, ResolvedInvestmentInputs
 from moneylab.investment.models import InvestmentMode
-from moneylab.investment.policy import ContributionKind, RebalanceKind, WithdrawalKind
 from moneylab.investment.portfolio import ExposureValue, PortfolioGroup, PortfolioSummary
 from moneylab.investment.resolve import validate_investment_sources
 
@@ -61,17 +60,9 @@ def _validate_policies(inputs, snapshot, prepared):
         if contribution is None and key in incoming:
             issues.append(ExecutionIssue("missing_contribution_policy", "credits require explicit contribution weights",
                                          key))
-        elif contribution is not None and contribution.kind is ContributionKind.REBALANCE_DIRECTED:
-            issues.append(ExecutionIssue("unsupported_contribution_policy", "rebalancing-directed credits are deferred",
-                                         key))
         if withdrawal is None and key in outgoing:
             issues.append(ExecutionIssue("missing_withdrawal_policy", "debits require explicit investment liquidation",
                                          key))
-        elif withdrawal is not None and withdrawal.kind not in {WithdrawalKind.PROPORTIONAL, WithdrawalKind.CUSTOM}:
-            issues.append(ExecutionIssue("unsupported_withdrawal_policy", "this investment liquidation is deferred",
-                                         key))
-        if policy is not None and policy.rebalance.kind is not RebalanceKind.NONE:
-            issues.append(ExecutionIssue("unsupported_rebalancing", "automatic rebalancing is deferred", key))
     if issues:
         raise ProjectionReadinessError(tuple(issues))
 
