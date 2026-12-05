@@ -30,6 +30,8 @@ Loading paths and executing projections stay independent of NumPy.
 including explicit local CSV imports and verified dataset releases. Use an
 ignored `historical-data/` directory or a separate local root for raw and
 normalized data. Source acquisition credentials belong outside the store.
+The [acquisition guide](HISTORICAL_ACQUISITION.md) covers the government
+refresh command, source rights, and initial release validation.
 
 `moneylab/investment/` defines [investment inputs](INVESTMENT_DOMAIN.md),
 resolves opening sleeves and single-period returns, and derives portfolio

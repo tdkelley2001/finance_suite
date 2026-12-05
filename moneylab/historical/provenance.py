@@ -11,6 +11,7 @@ from ._records import CanonicalRecord, HistoricalDataError, digest, public_url, 
 
 
 class DataUse(str, Enum):
+    ACQUISITION = "acquisition"
     ACQUIRE_AND_STORE = "acquire_and_store"
     RETAIN_RAW_BYTES = "retain_raw_bytes"
     RETAIN_NORMALIZED_OBSERVATIONS = "retain_normalized_observations"

@@ -1,0 +1,85 @@
+"""Command-line access to on-demand historical refresh and offline release selection."""
+
+import argparse
+import os
+from pathlib import Path
+
+from moneylab import _codec
+
+from ._records import HistoricalDataError
+from .acquisition import iso_date
+from .bls import BlsAdapter
+from .fred import FredAdapter
+from .refresh import RefreshState, Status, refresh
+from .storage import HistoricalStore, ReleaseReference
+from .transport import HttpTransport
+from .treasury import TreasuryAdapter
+
+
+_COLLECTIONS = {
+    "bls": BlsAdapter.collection_id, "treasury": TreasuryAdapter.collection_id, "fred": FredAdapter.collection_id,
+}
+
+
+def _date_argument(value):
+    try:
+        return iso_date(value, "cutoff")
+    except HistoricalDataError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _month_argument(value):
+    return _date_argument(value + "-01")
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="python -m moneylab.historical")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("refresh", "current"):
+        command = commands.add_parser(name)
+        command.add_argument("--root", type=Path, default=os.environ.get("MONEYLAB_HISTORICAL_DATA_ROOT", "historical-data"))
+    selected = commands.choices["refresh"].add_mutually_exclusive_group(required=True)
+    selected.add_argument("--all", action="store_true", help="refresh all configured source collections")
+    selected.add_argument("--source", choices=_COLLECTIONS)
+    commands.choices["current"].add_argument("--source", required=True, choices=_COLLECTIONS)
+    commands.choices["refresh"].add_argument("--bls-start-year", type=int, default=1913)
+    commands.choices["refresh"].add_argument("--bls-through", type=_month_argument, metavar="YYYY-MM")
+    commands.choices["refresh"].add_argument("--treasury-through", type=_date_argument, metavar="YYYY-MM-DD")
+    commands.choices["refresh"].add_argument("--fred-policy", type=Path, default=os.environ.get("MONEYLAB_FRED_POLICY"))
+    return parser
+
+
+def main(argv=None):
+    args = _parser().parse_args(argv)
+    try:
+        store = HistoricalStore(args.root)
+        state = RefreshState(store)
+        if args.command == "current":
+            dataset = state.current(_COLLECTIONS[args.source])
+            if dataset is None:
+                print(f"{args.source}: no accepted release")
+                return 2
+            print(_codec.dumps(ReleaseReference(dataset.release.revision, dataset.release.content_id)))
+            return 0
+        adapters = {
+            "bls": BlsAdapter(os.environ.get("BLS_API_KEY"), args.bls_start_year, args.bls_through),
+            "treasury": TreasuryAdapter(args.treasury_through),
+            "fred": FredAdapter(os.environ.get("FRED_API_KEY"), policy_path=args.fred_policy),
+        }
+        chosen = tuple(adapters.values()) if args.all else (adapters[args.source],)
+        outcomes = refresh(store, chosen, HttpTransport())
+        for report in outcomes:
+            print(f"{report.collection_id}: {report.status.value}. {report.message}")
+            if report.current:
+                print(f"  Current release {report.current.content_id}")
+            print(f"  Report {state.report_path(report.content_id)}")
+        if any(report.status is Status.FAILED for report in outcomes):
+            return 1
+        return 2 if all(report.status is Status.SKIPPED for report in outcomes) else 0
+    except (HistoricalDataError, OSError):
+        print("Historical storage could not be opened, read or written.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
