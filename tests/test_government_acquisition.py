@@ -1,0 +1,548 @@
+"""Deterministic tests for government ingestion and local release decisions."""
+
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
+from email.message import Message
+from io import BytesIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+
+from moneylab.domain.values import Revision
+from moneylab.historical.acquisition import (
+    AcquisitionError, AcquisitionSkipped, Candidate, RecheckedWindow, RequestPlan, capture_artifact,
+)
+from moneylab.historical.bls import BlsAdapter, partition_years
+from moneylab.historical.fred import FredAdapter
+from moneylab.historical.government import BLS_SOURCE, FRED_TERMS, TREASURY_SOURCE
+from moneylab.historical.provenance import (
+    AcquisitionMethod, ArtifactFormat, DataUse, PermissionPolicy, PermissionStatus, RawRetention, SourceSeries,
+    UsagePermission,
+)
+from moneylab.historical.refresh import RefreshReport, RefreshState, Status, refresh
+from moneylab.historical.revisions import Change
+from moneylab.historical.series import Measurement, MissingReason, Quality, Seasonality, Timing, Unit
+from moneylab.historical.storage import HistoricalStore
+from moneylab.historical.transport import HttpTransport
+from moneylab.historical.treasury import TreasuryAdapter, _ARCHIVE_HEADERS, _parse_table
+
+
+STAMP = "2026-12-04T12:00:00Z"
+LATER = "2026-12-05T12:00:00Z"
+TODAY = date(2026, 12, 5)
+BLS_TODAY = date(2026, 7, 1)
+SECRET = "sampletestcredentialxxxxxxxxxxxx"
+UNADJUSTED = "CUUR0000SA0"
+ADJUSTED = "CUSR0000SA0"
+
+
+def _wire(value):
+    return json.dumps(value).encode()
+
+
+class StubTransport:
+    def __init__(self, respond):
+        self.respond = respond
+        self.plans = []
+
+    def fetch(self, plan):
+        self.plans.append(plan)
+        return self.respond(plan)
+
+
+def _bls_response(plan, *, through=(2026, 4), february="110", change=None):
+    request = json.loads(plan.body)
+    records = []
+    for native in request["seriesid"]:
+        rows = []
+        for year in range(int(request["startyear"]), int(request["endyear"]) + 1):
+            for month in range(1, 14):
+                if month != 13 and (year, month) > through:
+                    continue
+                value = {1: "100", 2: february, 3: "99"}.get(month, "101")
+                notes = [{}]
+                if (year, month) == (2025, 10) or (year, month) == (2026, 4):
+                    value, notes = "-", [{"code": "X", "text": "Data unavailable"}]
+                if (year, month) == (2026, 2):
+                    notes = [{"code": "R", "text": "Revised"}]
+                row = {"year": str(year), "period": f"M{month:02d}", "value": value, "footnotes": notes}
+                if (year, month) == through:
+                    row["latest"] = "true"
+                rows.append(row)
+        records.append({"seriesID": native, "data": list(reversed(rows))})
+    if change:
+        change(records)
+    return _wire({"status": "REQUEST_SUCCEEDED", "message": [], "Results": {"series": records}})
+
+
+def _treasury_file(start, end, *, archive=True, include_date=True):
+    headers = (*_ARCHIVE_HEADERS, *(() if archive else ("1.5 Month",)))
+    output = [",".join((("Date",) if include_date else ("Day",)) + headers)]
+    day = start
+    while day <= end:
+        if day.weekday() < 5:
+            values = ["N/A" if column == "30 Yr" and day.year == 2003 else "4.25" for column in headers]
+            if day == date(2010, 10, 11):
+                values = [""] * len(headers)
+            output.append(",".join((day.strftime("%m/%d/%y" if archive else "%m/%d/%Y"), *values)))
+        day += timedelta(days=1)
+    return ("\n".join(output) + "\n").encode()
+
+
+def _fred_policy():
+    return replace(BLS_SOURCE.permissions, terms_url=FRED_TERMS,
+                   license_reference="Synthetic provider authorization for offline tests only")
+
+
+def _fred_response(plan):
+    parsed = urlsplit(plan.locator)
+    query = {name: values[0] for name, values in parse_qs(parsed.query).items()}
+    native = query["series_id"]
+    if parsed.path == "/fred/series":
+        return _wire({"seriess": [{
+            "id": native, "frequency_short": "D", "units": "Percent", "seasonal_adjustment_short": "NSA",
+            "observation_start": "2026-12-01", "observation_end": "2026-12-03",
+            "last_updated": "2026-12-04 16:15:00-06",
+        }]})
+    offset, size = map(int, (query["offset"], query["limit"]))
+    scope = {key: query[key] for key in ("units", "sort_order", "order_by", "observation_start", "observation_end",
+                                       "realtime_start", "realtime_end")}
+    rows = [{"date": f"2026-12-0{i}", "value": value, "realtime_start": query["realtime_start"],
+             "realtime_end": query["realtime_end"]} for i, value in enumerate(("4.25", ".", "4.30"), start=1)]
+    return _wire({**scope, "count": len(rows), "limit": size, "offset": offset, "observations": rows[offset:offset + size]})
+
+
+class BlsTests(unittest.TestCase):
+    def test_partition_boundaries_quotas_and_exact_lineage(self):
+        begins = {UNADJUSTED: 1913, ADJUSTED: 1947}
+        for limit in (10, 20):
+            ranges = tuple(partition_years(begins, 2026, limit))
+            self.assertLess(len(ranges), 25)
+            self.assertTrue(all(end - start < limit for start, end, _ in ranges))
+            self.assertEqual(ranges[0][1], 2026)
+            self.assertEqual(ranges[-1][0], 1913)
+            self.assertTrue(all(left[0] - right[1] == 1 for left, right in zip(ranges, ranges[1:])))
+        transport = StubTransport(_bls_response)
+        candidate = BlsAdapter().acquire(transport, acquired_at=STAMP, as_of=BLS_TODAY)
+        self.assertTrue(all("/v1/" in plan.url and plan.retries == 0 for plan in transport.plans))
+        self.assertEqual(len(candidate.artifacts), len(transport.plans))
+        self.assertEqual(candidate.series[0].observations[0].source_on, date(1913, 1, 1))
+        self.assertEqual(candidate.series[2].observations[0].source_on, date(1947, 1, 1))
+        for series in candidate.series:
+            artifact_by_id = {artifact.content_id: artifact for artifact in series.artifacts}
+            native = series.definition.sources[0]
+            self.assertTrue(all(native in artifact_by_id[item.artifact_content_id].source_series
+                                for item in series.observations))
+        self.assertTrue(any(len(item.artifact.source_series) == 2 for item in candidate.artifacts))
+        self.assertTrue(any(len(item.artifact.source_series) == 1 for item in candidate.artifacts))
+
+    def test_reference_periods_exclusion_footnotes_and_cpi_math(self):
+        candidate = BlsAdapter(start_year=2026).acquire(StubTransport(_bls_response), acquired_at=STAMP, as_of=BLS_TODAY)
+        levels, inflation, adjusted, _ = candidate.series
+        self.assertIs(levels.definition.timing, Timing.REFERENCE_PERIOD)
+        self.assertIs(adjusted.definition.adjustments.seasonality, Seasonality.ADJUSTED)
+        self.assertIs(inflation.definition.timing, Timing.CALENDAR_PERIOD)
+        self.assertEqual(len(levels.observations), 4)
+        self.assertIs(levels.observations[1].quality, Quality.REVISED)
+        self.assertIn("footnote codes R", levels.definition.limitations)
+        self.assertEqual(tuple(row.value for row in inflation.observations),
+                         (None, Decimal("0.10"), Decimal("-0.10"), None))
+        self.assertIs(levels.observations[-1].missing, MissingReason.UNAVAILABLE)
+        self.assertEqual(inflation.normalization.inputs, (levels.reference,))
+
+    def test_malformed_year_period_inventory_and_duplicate_are_rejected(self):
+        corruptions = (
+            lambda records: records[0].update(seriesID="unexpected"),
+            lambda records: records[0]["data"][1].update(year=2026),
+            lambda records: records[0]["data"][1].update(year="2030"),
+            lambda records: records[0]["data"][1].update(period="M00"),
+            lambda records: records[0]["data"].append(records[0]["data"][1]),
+            lambda records: records[0]["data"].pop(1),
+        )
+        for mutate in corruptions:
+            with self.subTest(mutate=mutate):
+                transport = StubTransport(lambda plan: _bls_response(plan, change=mutate))
+                with self.assertRaises(AcquisitionError):
+                    BlsAdapter(start_year=2026).acquire(transport, acquired_at=STAMP, as_of=BLS_TODAY)
+        for failure in (b"<html>unexpected</html>", _wire({"status": []}), _wire({"status": "REQUEST_NOT_PROCESSED"}),
+                        _wire({"status": "REQUEST_SUCCEEDED", "message": ["example warning"]})):
+            with self.assertRaises(AcquisitionError):
+                BlsAdapter(start_year=2026).acquire(StubTransport(lambda plan: failure), acquired_at=STAMP, as_of=BLS_TODAY)
+
+    def test_optional_key_and_echo(self):
+        transport = StubTransport(_bls_response)
+        candidate = BlsAdapter(key=SECRET, start_year=2026).acquire(transport, acquired_at=STAMP, as_of=BLS_TODAY)
+        self.assertIn(SECRET, json.loads(transport.plans[0].body)["registrationkey"])
+        self.assertIn("/v2/", transport.plans[0].url)
+        for value in (*candidate.series, *candidate.sources, candidate.artifacts[0].artifact, transport.plans[0]):
+            self.assertNotIn(SECRET, repr(value))
+        with self.assertRaisesRegex(AcquisitionError, "credential-bearing") as context:
+            BlsAdapter(key=SECRET, start_year=2026).acquire(
+                StubTransport(lambda _plan: _wire({"echo": SECRET})), acquired_at=STAMP, as_of=BLS_TODAY,
+            )
+        self.assertNotIn(SECRET, str(context.exception))
+
+
+class TreasuryTests(unittest.TestCase):
+    def test_archive_and_current_downloads_preserve_every_column(self):
+        def respond(plan):
+            if "system/files" in plan.url:
+                return _treasury_file(date(1990, 1, 1), date(2024, 12, 31))
+            year = int(parse_qs(urlsplit(plan.url).query)["field_tdr_date_value"][0])
+            return _treasury_file(date(year, 1, 1), min(date(year, 12, 31), TODAY), archive=False)
+
+        transport = StubTransport(respond)
+        candidate = TreasuryAdapter().acquire(transport, acquired_at=STAMP, as_of=TODAY)
+        self.assertEqual(len(transport.plans), 3)
+        self.assertEqual(len(candidate.series), 6)
+        self.assertEqual(len(candidate.artifacts[-1].artifact.source_series), len(_ARCHIVE_HEADERS) + 1)
+        for payload in candidate.artifacts:
+            payload.artifact.verify(payload.data)
+        any_rate = candidate.series[0]
+        self.assertEqual(any_rate.observations[0].value, Decimal("0.0425"))
+        self.assertIs(any_rate.definition.measurement, Measurement.INTEREST_RATE)
+        self.assertIs(any_rate.definition.timing, Timing.POINT_IN_TIME)
+        self.assertIs(any_rate.definition.unit, Unit.FRACTION)
+        self.assertNotIn(date(1990, 1, 6), (row.source_on for row in any_rate.observations))
+        self.assertIs(next(row for row in any_rate.observations if row.source_on == date(2010, 10, 11)).missing,
+                      MissingReason.BLANK)
+        thirty = candidate.series[-1]
+        self.assertIs(next(row for row in thirty.observations if row.source_on == date(2003, 1, 1)).missing,
+                      MissingReason.SENTINEL)
+
+    def test_missing_columns_invalid_dates_and_duplicates(self):
+        data = _treasury_file(date(2024, 12, 31), date(2024, 12, 31))
+        for bad in (
+            data.replace(b"Date", b"Day"), data.replace(b"3 Mo,", b"unknown,"),
+            data.replace(b"12/31/24", b"12/32/24"), data + data.splitlines()[1] + b"\n",
+            data.replace(b",4.25\n", b' ,"bad\n'), b"\xff",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(AcquisitionError):
+                _parse_table(bad, 1990, 2024, archive=True)
+        adapter = TreasuryAdapter()
+        with self.assertRaisesRegex(AcquisitionError, "incomplete"):
+            adapter.acquire(StubTransport(lambda _plan: data), acquired_at=STAMP, as_of=TODAY)
+
+    def test_ancillary_rights_apply_to_whole_file(self):
+        policy = PermissionPolicy(Revision("ancillary", "1"),
+                                  (UsagePermission(DataUse.RETAIN_RAW_BYTES, PermissionStatus.PROHIBITED),))
+        native = (SourceSeries(TREASURY_SOURCE.revision, "10 Yr"),
+                  SourceSeries(TREASURY_SOURCE.revision, "2 Mo", policy))
+        artifact = capture_artifact(b"source bytes", TREASURY_SOURCE, native, name="test.csv",
+                                    format=ArtifactFormat.CSV, method=AcquisitionMethod.PROGRAMMATIC_DOWNLOAD,
+                                    acquired_at=STAMP, locator="https://example.test/test.csv")
+        self.assertIs(artifact.artifact.retention, RawRetention.REFERENCE_ONLY)
+        self.assertIsNone(artifact.data)
+        self.assertEqual(len(artifact.artifact.source_series), 2)
+
+
+class FredTests(unittest.TestCase):
+    def test_key_and_explicit_rights_are_required_before_network(self):
+        for adapter in (FredAdapter(), FredAdapter(key=SECRET), FredAdapter(policy=_fred_policy())):
+            transport = StubTransport(_fred_response)
+            with self.assertRaises(AcquisitionSkipped):
+                adapter.acquire(transport, acquired_at=STAMP, as_of=TODAY)
+            self.assertEqual(transport.plans, [])
+
+    def test_pagination_date_units_missing_and_credential_hygiene(self):
+        adapter = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        transport = StubTransport(_fred_response)
+        with TemporaryDirectory() as directory:
+            store = HistoricalStore(directory)
+            report, = refresh(store, (adapter,), transport, acquired_at=LATER, as_of=TODAY)
+            self.assertIs(report.status, Status.UPDATED)
+            series, = RefreshState(store).current(adapter.collection_id).series
+            self.assertEqual(len(transport.plans), 3)
+            self.assertEqual(series.definition.measurement, Measurement.INTEREST_RATE)
+            self.assertEqual(series.observations[0].source_on, date(2026, 12, 1))
+            self.assertEqual(series.observations[0].value, Decimal("0.0425"))
+            self.assertIs(series.observations[1].missing, MissingReason.SENTINEL)
+            self.assertEqual(report.coverage[0].vintage_dates, (date(2026, 12, 4),))
+            for path in Path(directory).rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(SECRET.encode(), path.read_bytes())
+        for plan in transport.plans:
+            self.assertIn(SECRET, plan.url)
+            self.assertNotIn(SECRET, plan.locator + repr(plan))
+
+    def test_bad_metadata_pagination_bad_dates_and_provider_errors(self):
+        adapter = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        corruptions = (
+            (0, lambda payload: payload["seriess"][0].update(id="DGS2")),
+            (0, lambda payload: payload["seriess"][0].update(units="Index")),
+            (1, lambda payload: payload.update(count=900)),
+            (1, lambda payload: payload.update(observations=[])),
+            (2, lambda payload: payload.update(offset=0)),
+            (2, lambda payload: payload["observations"][0].update(date="2026-12-02")),
+            (2, lambda payload: payload.update(count=2)),
+            (2, lambda payload: payload.update(error_code=429, error_message=SECRET)),
+        )
+        for index, corrupt in corruptions:
+            def respond(plan):
+                result = json.loads(_fred_response(plan))
+                if len(transport.plans) == index + 1:
+                    corrupt(result)
+                return _wire(result)
+
+            transport = StubTransport(respond)
+            with self.subTest(corrupt=corrupt), self.assertRaises(AcquisitionError) as context:
+                adapter.acquire(transport, acquired_at=LATER, as_of=TODAY)
+            self.assertNotIn(SECRET, str(context.exception))
+
+
+class TransportTests(unittest.TestCase):
+    def test_failures_have_bounded_retries_and_safe_messages(self):
+        class Response(BytesIO):
+            def __init__(self, data, length=None):
+                super().__init__(data)
+                self.headers = Message()
+                if length is not None:
+                    self.headers["Content-Length"] = length
+
+        def http_error(status, after=None):
+            headers = Message()
+            if after is not None:
+                headers["Retry-After"] = after
+            return HTTPError(f"https://example.test/?api_key={SECRET}", status, SECRET, headers, None)
+
+        plan = RequestPlan("test data", "https://example.test", f"https://example.test/?api_key={SECRET}", retries=1)
+        cases = (
+            ([TimeoutError(), Response(b"ok", "2")], [1], b"ok"),
+            ([http_error(503), Response(b"ok")], [1], b"ok"),
+            ([http_error(429, "3"), Response(b"ok")], [3], b"ok"),
+            ([http_error(429, "90")], [], "HTTP 429"),
+            ([http_error(429)], [], "retry time"),
+            ([http_error(403)], [], "HTTP 403"),
+            ([http_error(302)], [], "HTTP 302"),
+            ([TimeoutError(), TimeoutError()], [1], "timed out"),
+            ([Response(b"too long")], [], "size limit"),
+            ([Response(b"ok", "4")], [], "incomplete"),
+            ([Response(b"ok", "-2")], [], "invalid content length"),
+        )
+        for effects, pauses, expected in cases:
+            with self.subTest(expected=expected):
+                waits = []
+                transport = HttpTransport(max_bytes=5, pause=waits.append)
+                with patch.object(transport.opener, "open", side_effect=effects) as opened:
+                    if isinstance(expected, bytes):
+                        self.assertEqual(transport.fetch(plan), expected)
+                    else:
+                        with self.assertRaisesRegex(AcquisitionError, expected) as context:
+                            transport.fetch(plan)
+                        self.assertNotIn(SECRET, str(context.exception))
+                    self.assertEqual(opened.call_count, len(effects))
+                    self.assertEqual(waits, pauses)
+
+
+class RefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.store = HistoricalStore(self.directory.name)
+        self.state = RefreshState(self.store)
+        self.adapter = BlsAdapter(start_year=2026)
+
+    def run_refresh(self, respond=_bls_response, stamp=STAMP, adapter=None):
+        selected = adapter or self.adapter
+        as_of = BLS_TODAY if selected.collection_id == self.adapter.collection_id else TODAY
+        report, = refresh(self.store, (selected,), StubTransport(respond), acquired_at=stamp, as_of=as_of)
+        self.assertEqual(RefreshReport.from_json(self.state.report_path(report.content_id).read_text()), report)
+        return report
+
+    def test_unchanged_event_keeps_exact_release_with_new_artifacts(self):
+        initial = self.run_refresh()
+        updated = self.run_refresh(stamp=LATER)
+        self.assertIs(initial.status, Status.UPDATED)
+        self.assertIs(updated.status, Status.UNCHANGED)
+        self.assertEqual(initial.current, updated.current)
+        self.assertNotEqual(initial.artifacts, updated.artifacts)
+        self.assertEqual(tuple(item.reference for item in initial.coverage),
+                         tuple(item.reference for item in updated.coverage))
+        self.assertEqual(len(self.store.list_releases()), 1)
+        self.assertTrue(all(item.categories == (Change.UNCHANGED,) for item in updated.changes))
+        accepted = self.state.current(self.adapter.collection_id)
+        self.assertEqual(accepted.release.series, self.store.load_release(initial.current.revision).release.series)
+
+    def test_new_and_revised_periods_preserve_prior_and_update_both_derived_months(self):
+        initial = self.run_refresh()
+        updated = self.run_refresh(lambda plan: _bls_response(plan, through=(2026, 5), february="120"), LATER)
+        self.assertIs(updated.status, Status.UPDATED)
+        self.assertEqual(initial.current, updated.previous)
+        self.assertNotEqual(initial.current, updated.current)
+        self.assertEqual(len(self.store.list_releases()), 2)
+        levels, inflation = updated.changes[:2]
+        level_revision, new_period = levels.observations
+        self.assertEqual((level_revision.previous.value, level_revision.candidate.value, level_revision.difference),
+                         (Decimal(110), Decimal(120), Decimal(10)))
+        self.assertEqual(new_period.category, Change.NEW)
+        self.assertEqual([item.period.start_on.month for item in inflation.observations if item.category is Change.REVISED],
+                         [2, 3])
+        self.assertEqual(self.state.current(self.adapter.collection_id).release.content_id, updated.current.content_id)
+        prior = self.store.load_release(initial.current.revision, expected_content_id=initial.current.content_id)
+        original = next(item for item in prior.series if item.definition.revision.id == "bls-cuur0000sa0")
+        self.assertEqual(original.observations[1].value, Decimal("110"))
+
+    def test_intermediate_failure_does_not_publish_and_other_sources_continue(self):
+        self.adapter = BlsAdapter(start_year=2001, through=date(2026, 4, 1))
+        initial = self.run_refresh()
+        calls = 0
+
+        def fail_second(plan):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise AcquisitionError("fixture partition unavailable")
+            return _fred_response(plan) if "stlouisfed" in plan.url else _bls_response(plan)
+
+        fred = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        failed, success = refresh(self.store, (self.adapter, fred), StubTransport(fail_second),
+                                  acquired_at=LATER, as_of=TODAY)
+        self.assertIs(failed.status, Status.FAILED)
+        self.assertEqual(failed.current, initial.current)
+        self.assertIs(success.status, Status.UPDATED)
+        self.assertEqual(len(self.store.list_releases()), 2)
+
+    def test_validated_removal_and_both_missing_transitions(self):
+        def response(plan, values):
+            payload = json.loads(_fred_response(plan))
+            if "count" in payload:
+                query = parse_qs(urlsplit(plan.locator).query)
+                offset, size = payload["offset"], payload["limit"]
+                payload["count"] = len(values)
+                payload["observations"] = [
+                    {"date": f"2026-12-0{day}", "value": value, "realtime_start": query["realtime_start"][0],
+                     "realtime_end": query["realtime_end"][0]}
+                    for day, value in values[offset:offset + size]
+                ]
+            return _wire(payload)
+
+        fred = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        self.run_refresh(_fred_response, adapter=fred)
+        second = self.run_refresh(lambda plan: response(plan, [(1, "."), (2, "4.25"), (3, "4.30")]), LATER, fred)
+        self.assertEqual([item.category for item in second.changes[0].observations], [Change.MISSING, Change.RESOLVED])
+        third = self.run_refresh(lambda plan: response(plan, [(1, "."), (3, "4.30")]), LATER, fred)
+        self.assertEqual(third.changes[0].observations[0].category, Change.REMOVED)
+        failed = self.run_refresh(lambda plan: response(plan, [(2, "4.30"), (3, "4.30")]), LATER, fred)
+        self.assertIs(failed.status, Status.FAILED)
+        self.assertEqual(failed.current, third.current)
+
+    def test_permission_metadata_changes_and_incompatible_differences(self):
+        base = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        initial = self.run_refresh(_fred_response, adapter=base)
+        new_policy = replace(base.policy, rules=base.policy.rules + (
+            UsagePermission(DataUse.PUBLIC_COMPUTATION, PermissionStatus.PROHIBITED),
+        ))
+        eligible = self.run_refresh(_fred_response, LATER, replace(base, policy=new_policy))
+        self.assertIs(eligible.status, Status.UPDATED)
+        self.assertIn(Change.PERMISSIONS, eligible.changes[0].categories)
+        self.assertEqual(eligible.previous, initial.current)
+        blocked = replace(new_policy, rules=tuple(rule for rule in new_policy.rules if rule.use is not DataUse.INTERNAL_RESEARCH))
+        denied = self.run_refresh(_fred_response, LATER, replace(base, policy=blocked))
+        self.assertIs(denied.status, Status.SKIPPED)
+        self.assertEqual(denied.current, eligible.current)
+
+        class ChangedConvention:
+            collection_id = base.collection_id
+            revision = base.revision
+
+            def acquire(self, transport, **options):
+                candidate = replace(base, policy=new_policy).acquire(transport, **options)
+                original, = candidate.series
+                definition = replace(original.definition, currency="CAD", unit=Unit.PERCENT,
+                                     timing=Timing.PERIOD_AVERAGE,
+                                     construction=Revision("revised-quotation", "1"))
+                rows = (replace(original.observations[0], value=Decimal("4.26"), quality=Quality.REVISED),
+                        *original.observations[1:])
+                return replace(candidate, series=(replace(original, definition=definition, observations=rows),))
+
+        changed = self.run_refresh(_fred_response, LATER, ChangedConvention())
+        self.assertIs(changed.status, Status.UPDATED)
+        self.assertIn(Change.METADATA, changed.changes[0].categories)
+        self.assertFalse(changed.changes[0].semantics_compatible)
+        self.assertIsNone(changed.changes[0].observations[0].difference)
+
+    def test_corrupt_pointer_and_failed_atomic_replace_retain_exact_release(self):
+        self.assertIsNone(self.state.current(self.adapter.collection_id))
+        initial = self.run_refresh()
+        with patch("moneylab.historical.refresh.os.replace", side_effect=OSError("interrupted")):
+            failed = self.run_refresh(lambda plan: _bls_response(plan, february="120"), LATER)
+        self.assertIs(failed.status, Status.FAILED)
+        self.assertEqual(self.state.current(self.adapter.collection_id).release.content_id, initial.current.content_id)
+        pointer, = (Path(self.directory.name) / "current").glob("*.json")
+        pointer.write_text("{}", encoding="utf-8")
+        bad = self.run_refresh(stamp=LATER)
+        self.assertIs(bad.status, Status.FAILED)
+        self.assertEqual(pointer.read_text(), "{}")
+        self.store.load_release(initial.current.revision, expected_content_id=initial.current.content_id)
+
+    def test_local_writer_lock_is_collection_scoped(self):
+        with self.state.locked(self.adapter.collection_id):
+            with self.assertRaisesRegex(AcquisitionError, "already being refreshed"):
+                with RefreshState(self.store).locked(self.adapter.collection_id):
+                    self.fail("second writer acquired the same collection")
+            with RefreshState(self.store).locked("another-collection"):
+                self.assertIsNone(self.state.current("another-collection"))
+        with self.state.locked(self.adapter.collection_id):
+            self.assertIsNone(self.state.current(self.adapter.collection_id))
+
+    def test_quality_change_preserves_value_and_is_reported(self):
+        initial = self.run_refresh()
+
+        def revised(plan):
+            def change(records):
+                for record in records:
+                    row = next(row for row in record["data"] if row["period"] == "M02")
+                    row["footnotes"] = [{"code": "P", "text": "Preliminary"}]
+
+            return _bls_response(plan, change=change)
+
+        updated = self.run_refresh(revised, LATER)
+        self.assertIs(updated.status, Status.UPDATED)
+        self.assertEqual(updated.previous, initial.current)
+        change, = updated.changes[0].observations
+        self.assertEqual(change.previous.value, change.candidate.value)
+        self.assertIs(change.previous.quality, Quality.REVISED)
+        self.assertIs(change.candidate.quality, Quality.PROVISIONAL)
+        self.assertIs(change.category, Change.METADATA)
+
+    def test_candidate_cannot_shrink_validated_coverage(self):
+        initial = self.run_refresh()
+        delegate = self.adapter
+
+        class Incomplete:
+            collection_id = delegate.collection_id
+            revision = delegate.revision
+
+            def acquire(self, transport, **options):
+                candidate = delegate.acquire(transport, **options)
+                series = candidate.series[0]
+                shortened = replace(series, observations=series.observations[1:])
+                derived = replace(candidate.series[1], normalization=replace(candidate.series[1].normalization,
+                                                                            inputs=(shortened.reference,)))
+                return Candidate(candidate.sources, (shortened, derived, *candidate.series[2:]), candidate.artifacts,
+                                 (RecheckedWindow(series.definition.revision.id, date(2026, 2, 1), date(2026, 4, 1)),
+                                  *candidate.rechecked[1:]))
+
+        failed = self.run_refresh(stamp=LATER, adapter=Incomplete())
+        self.assertIs(failed.status, Status.FAILED)
+        self.assertEqual(failed.current, initial.current)
+
+    def test_offline_ordinary_historical_import_does_not_load_adapters(self):
+        script = """
+import sys
+import moneylab.historical
+from moneylab.historical.imports import derive_index_changes
+from moneylab.historical.storage import HistoricalStore
+for name in ('streamlit', 'supabase', 'moneylab.historical.transport', 'moneylab.historical.bls',
+             'moneylab.historical.treasury', 'moneylab.historical.fred', 'moneylab.historical.refresh'):
+    assert name not in sys.modules, name
+"""
+        process = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(process.returncode, 0, process.stderr)
