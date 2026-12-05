@@ -160,6 +160,15 @@ retrieval timestamp and each original observation's release date.
 · [FRED metadata API](https://fred.stlouisfed.org/docs/api/fred/series.html)
 · [FRED observations API](https://fred.stlouisfed.org/docs/api/fred/series_observations.html)
 
+The Board's H.15 catalog lists the underlying investment-basis daily
+maturities as available from September 1981 for `DGS3MO`, January 1962
+for `DGS1`, `DGS5` and `DGS10`, June 1976 for `DGS2`, and February
+1977 for `DGS30`. The standard daily federal funds history begins in
+July 1954. These dates describe source coverage. The adapter obtains
+each exact range from the API when authorized to run.
+[Board nominal rate catalog](https://www.federalreserve.gov/datadownload/Review.aspx?filetype=spreadsheetml&label=include&lastobs=5&layout=seriescolumn&rel=H15&series=bf17364827e38702b42a58cf8eaa3f78)
+· [Board federal funds history](https://www.federalreserve.gov/econres/feds/files/2020059pap.pdf#page=3)
+
 The original publisher is the Board, whose copyright notice addresses
 material it produces. FRED's display of publisher attribution and
 series copyright designations does not resolve its separate service
@@ -167,8 +176,11 @@ terms for use in software development. This run retrieved no FRED
 dataset. There was no `FRED_API_KEY` or separately verified authorization
 for that use. The Treasury original-publisher route provided the six
 nominal maturities. The initial release has no effective federal funds
-history. [Board copyright notice](https://www.federalreserve.gov/disclaimer.htm)
+history. The Board is retiring its fixed Data Download Program packages
+in March 2027. Its H.15 XML remains a candidate for future direct federal
+funds acquisition. [Board copyright notice](https://www.federalreserve.gov/disclaimer.htm)
 · [FRED service terms](https://fred.stlouisfed.org/legal/)
+· [Board download notice](https://www.federalreserve.gov/datadownload/Download.aspx?rel=H15)
 
 ## Transport, refresh decisions and current state
 
@@ -222,7 +234,9 @@ The December 5, 2026 acquisitions were saved in the ignored local
 responses at `2026-12-05T17:03:20.224674Z`. Treasury supplied its archive
 and two annual files at `2026-12-05T17:08:21.131904Z`. Neither collection
 published a separate vintage in these responses. FRED reported a skip
-before any network requests.
+before any network requests. A second live Treasury retrieval returned
+equivalent history and kept the same exact release current. Its report
+ID is `8387ef6feca6cff15c0293567f3c5ddaf50282c76930429d12f1cd299ba5eb9b`.
 
 | Collection | Exact release content ID | Acquisition report ID |
 | --- | --- | --- |
