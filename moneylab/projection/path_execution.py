@@ -73,6 +73,8 @@ class PathProjectionResult:
 def _validate_path(snapshot, path):
     if not isinstance(path, EconomicPath):
         raise EconomicPathError("expected an economic path")
+    if path.generation_currency not in (None, snapshot.profile.currency):
+        raise EconomicPathError("generated path currency must match the projection currency")
     if (path.start_on != snapshot.request.inputs.start_on
             or path.horizon_months != snapshot.preferences.horizon_months):
         raise EconomicPathError("path must match the projection's start and horizon exactly; select a subpath")

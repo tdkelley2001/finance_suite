@@ -9,7 +9,7 @@ from hashlib import sha256
 
 from moneylab import _codec
 from moneylab._calendar import month_boundary
-from moneylab.domain.values import Revision, distinct_records, identifier
+from moneylab.domain.values import Revision, currency_code, distinct_ids, distinct_records, identifier
 
 from .rates import CALCULATION_CONTEXT, monthly_effective_rate, validate_annual_effective_rate
 
@@ -130,18 +130,85 @@ class PathMetadata:
         object.__setattr__(self, "annual_assumptions", assumptions)
 
 
+MAX_GENERATION_MONTHS = 1200
+
+
+def _check_generation_index(seed: int, path_index: int) -> None:
+    for name, value, bits in (("master seed", seed, 128), ("path index", path_index, 64)):
+        if type(value) is not int or not 0 <= value < 2**bits:
+            raise EconomicPathError(f"{name} must be an unsigned {bits}-bit integer")
+
+
+def _generation_end(start_on: date, horizon_months: int) -> date:
+    _check_boundary(start_on)
+    if type(horizon_months) is not int or not 1 <= horizon_months <= MAX_GENERATION_MONTHS:
+        raise EconomicPathError(f"generation horizon must be 1 to {MAX_GENERATION_MONTHS} whole months")
+    try:
+        return month_boundary(start_on, horizon_months)
+    except ValueError as exc:
+        raise EconomicPathError("generation horizon extends beyond the calendar range") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationReference:
+    parameter_content_id: str
+    parameter_schema_version: int
+    currency: str
+    stochastic_series_ids: tuple[str, ...]
+    seed_derivation: Revision
+    numpy_version: str
+    python_version: str
+    system: str
+    machine: str
+    start_on: date
+    horizon_months: int
+
+    def __post_init__(self):
+        digest = self.parameter_content_id
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest)):
+            raise EconomicPathError("parameter content ID must be a lowercase SHA-256 digest")
+        if type(self.parameter_schema_version) is not int or self.parameter_schema_version < 1:
+            raise EconomicPathError("parameter schema version must be a positive integer")
+        if not isinstance(self.seed_derivation, Revision):
+            raise EconomicPathError("expected a versioned seed derivation")
+        try:
+            currency_code(self.currency)
+            for value in (self.numpy_version, self.python_version, self.system, self.machine):
+                identifier(value)
+            ids = distinct_ids(self.stochastic_series_ids)
+        except (TypeError, ValueError) as exc:
+            raise EconomicPathError(str(exc)) from exc
+        object.__setattr__(self, "stochastic_series_ids", ids)
+        _generation_end(self.start_on, self.horizon_months)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GeneratedPathMetadata(PathMetadata):
+    generation: GenerationReference
+
+    def __post_init__(self):
+        PathMetadata.__post_init__(self)
+        if not isinstance(self.generation, GenerationReference):
+            raise EconomicPathError("generated paths require a generation reference")
+        if self.parameters is None or self.random_algorithm is None:
+            raise EconomicPathError("generated paths require parameter and random algorithm revisions")
+        _check_generation_index(self.seed, self.path_index)
+
+
 @dataclass(frozen=True, slots=True)
 class EconomicPath:
     series: tuple[EconomicSeries, ...]
     months: tuple[EconomicMonth, ...]
-    metadata: PathMetadata
+    metadata: GeneratedPathMetadata | PathMetadata
     schema_version: int = 1
 
     def __post_init__(self):
-        if type(self.schema_version) is not int or self.schema_version != 1:
-            raise EconomicPathError("unsupported economic path schema version")
         if not isinstance(self.metadata, PathMetadata):
             raise EconomicPathError("path requires construction metadata")
+        generated = isinstance(self.metadata, GeneratedPathMetadata)
+        if type(self.schema_version) is not int or self.schema_version != (2 if generated else 1):
+            raise EconomicPathError("unsupported economic path schema version for this metadata")
         series = _unique(self.series, EconomicSeries, key=lambda item: item.id)
         try:
             months = tuple(self.months)
@@ -156,6 +223,21 @@ class EconomicPath:
             raise EconomicPathError("path supports at most one inflation series")
         if not {item.series_id for item in self.metadata.annual_assumptions} <= set(ids):
             raise EconomicPathError("generation assumptions must reference known series")
+        if generated:
+            generation = self.metadata.generation
+            active = set(generation.stochastic_series_ids)
+            fixed = {item.series_id for item in self.metadata.annual_assumptions}
+            if active & fixed or active | fixed != set(ids):
+                raise EconomicPathError("stochastic and fixed generation series must cover the path exactly once")
+            with localcontext(CALCULATION_CONTEXT):
+                fixed_rates = {item.series_id: monthly_effective_rate(item.annual_effective_rate)
+                               for item in self.metadata.annual_assumptions}
+            root_end = _generation_end(generation.start_on, generation.horizon_months)
+            if self.metadata.parent_content_id is None:
+                if months[0].start_on != generation.start_on or months[-1].end_before != root_end:
+                    raise EconomicPathError("generated path coverage differs from its generation reference")
+            elif not generation.start_on <= months[0].start_on < months[-1].end_before <= root_end:
+                raise EconomicPathError("subpath falls outside its original generation coverage")
         previous_end = months[0].start_on
         for month in months:
             if month.start_on != previous_end:
@@ -163,6 +245,12 @@ class EconomicPath:
             previous_end = month.end_before
             if tuple(item.series_id for item in month.observations) != ids:
                 raise EconomicPathError(f"{month.start_on}: observations must cover the declared series exactly")
+            if generated:
+                for item in month.observations:
+                    if item.monthly_rate == -1:
+                        raise EconomicPathError(f"{month.start_on}: generated growth factors must be positive")
+                    if item.series_id in fixed_rates and item.monthly_rate != fixed_rates[item.series_id]:
+                        raise EconomicPathError(f"{month.start_on}: {item.series_id} differs from its fixed annual rate")
             if inflation and any(
                 item.series_id == inflation[0] and item.monthly_rate <= -1 for item in month.observations
             ):
@@ -185,6 +273,12 @@ class EconomicPath:
     @property
     def inflation_series_id(self) -> str | None:
         return next((item.id for item in self.series if item.kind is SeriesKind.INFLATION), None)
+
+    @property
+    def generation_currency(self) -> str | None:
+        if isinstance(self.metadata, GeneratedPathMetadata):
+            return self.metadata.generation.currency
+        return None
 
     def subpath(self, start_on: date, end_before: date) -> "EconomicPath":
         """Select a nonempty calendar slice and retain its parent content identity."""

@@ -225,6 +225,5 @@ Independent cases in `tests/test_investment_policies.py` compare policies
 using the same realized paths, opening values, and financial activity.
 Trades model value-neutral changes in composition. Taxes, transaction costs,
 security-level trading constraints, and statistical investment optimization
-are outside this methodology. M04C needs versioned path generation with
-explicit series semantics, coverage, and reproducible generation metadata.
-Supplied paths remain the execution boundary for comparing policy alternatives.
+are outside this methodology. The [stochastic generator](STOCHASTIC_ECONOMICS.md)
+supplies realized paths through the same comparison boundary as explicit paths.

@@ -218,7 +218,8 @@ The [portfolio projection reference](PORTFOLIO_PROJECTION.md) describes
 evolving balances, fees, liquidation, funding, atomic settlement, and
 reporting over committed observations. Grouping remains analytical.
 
-The resolved input continues to bind to the exact realized path. Future
-simulation orchestration could resolve path-independent strategy inputs once
-and bind them separately to each realized path. Later milestones can also
-extend policy behavior using explicit dated inputs.
+The resolved input binds to an exact realized path, including paths produced
+by the [stochastic generator](STOCHASTIC_ECONOMICS.md). Compare policies on
+the same realized observations with their own resolved investment inputs.
+Later orchestration could resolve path-independent strategy inputs once
+and bind them separately to each realized path.
