@@ -19,32 +19,42 @@ SHA-256 of original bytes, byte size, and actual acquisition method.
 Acquisition time is an ISO timestamp normalized to UTC. The source vintage
 date describes publication or revision, and the observation period
 describes the underlying activity. API and programmatic download records
-require an acquisition timestamp and retrieval URL. Public locator URLs
-can retain non-secret query parameters. Supply credential-free URLs and
-provenance. API credentials and signed transport URLs belong in the
-acquisition layer.
+require an acquisition timestamp and public retrieval locator.
 
-To retain original bytes, register an artifact as `RETAINED` and supply its
-bytes to a store with explicit acquisition-and-storage permission.
-`REFERENCE_ONLY` records retain metadata and an observed or supplied hash
-without copying original bytes into the store. Reproducing the original
-import then requires obtaining the same source bytes elsewhere. Identical
-bytes share a blob ID. Different origins, vintages, or acquisition times can
-still give the same bytes distinct artifact records.
+Permission policies independently record raw-byte retention, normalized and
+derived observation retention, research, public computation, derived output
+display, raw observation display, and raw redistribution. Evidence can
+include terms URLs, license references, review dates, provenance, and
+attribution. Each applicable scope needs explicit permission from the
+combined publisher, series, artifact, and release declarations. An explicit
+prohibition blocks the use. Conditional and unknown evidence require review.
+Silence at one level leaves room for evidence at another level. Raw-byte
+permission conveys no normalized retention or public-use permission.
 
-Permission policies independently record acquisition and storage, internal
-research, public computation, derived output display, raw observation
-display, and raw redistribution. Evidence can include terms URLs, license
-references, review dates, provenance, and attribution. Only explicit
-permission from every contributing source and artifact yields
-`explicitly_permitted`. Applicable source, series, artifact and release
-declarations are combined conservatively. A prohibition blocks the use.
-Conditional and unknown declarations require review. A contributor with no
-evidence for the requested use is unknown. Silences in higher-level policies
-leave room for explicit series or artifact permissions. Explicit unresolved
-declarations still apply. Derived data retains the permissions of its inputs,
-including transitive lineage. Public accessibility alone conveys no
-redistribution rights. Assessments summarize recorded evidence for review.
+| Operation | Evidence checked before writing |
+| --- | --- |
+| Retain original bytes | Supply a `ScopedRawArtifact` with the full native-series inventory and the original bytes. `assess_raw_retention()` checks `RETAIN_RAW_BYTES` for every member using publisher, native-series, and artifact evidence. A mixed-permission file can be retained only when all members qualify. |
+| Register a reference | Register a `REFERENCE_ONLY` artifact to keep metadata and an observed or supplied hash. An inventory is optional for metadata-only registration. Reproducing the original import requires obtaining the same bytes elsewhere. |
+| Retain normalized observations | Register exact source revisions and contributing artifacts first. `save_series()` checks `RETAIN_NORMALIZED_OBSERVATIONS` for the selected native series, their artifacts, and all ancestors. A permitted selection can be retained separately from a mixed-permission artifact. A reference-only artifact does not grant permission to save observations. |
+| Publish a release | `save_release()` checks normalized retention for the complete release, including applicable release policy and input lineage, before publishing the manifest. |
+
+The legacy `ACQUIRE_AND_STORE` grant counts toward raw-byte retention.
+Normalized retention requires explicit evidence for that use. Legacy
+prohibitions and unresolved conditions apply to both kinds of writes.
+Public accessibility alone conveys no redistribution rights. Assessments
+summarize recorded evidence for review. The operator or adapter must verify
+acquisition rights before retrieval, determine which native series are
+actually present and selected, and supply complete applicable rights
+evidence. The store enforces those declarations during retention and
+publication.
+
+Scoped artifacts use schema 2 and record the native-series inventory in
+their content identity. Identical bytes can still share one blob ID. Existing
+unscoped artifact records remain readable with their original JSON and
+identities. The normalized series and release schema numbers stay the same.
+Records embedding scoped artifacts or new permission uses require the
+updated reader. Previously stored records can be inspected by exact ID
+and remain subject to the new checks on new writes and publications.
 
 ## Historical measurements and dates
 
@@ -69,7 +79,8 @@ provisional or revised values when supported by source evidence.
 Every observation has an inclusive start and exclusive end. Monthly,
 quarterly and annual intervals follow the calendar, and a daily observation
 spans one calendar day. Timing distinguishes changes covering the entire
-period, period-end levels, period-average values, and point-in-time values.
+period, period-end levels, reference-period levels, period-average values,
+and point-in-time values.
 The latter require their source date. A January return tagged January 31
 covers January 1 through February 1. Source date labels are separate from
 vintage dates and acquisition timestamps.
@@ -103,17 +114,27 @@ Malformed rows, invalid numbers or dates, missing required columns and
 both identical and conflicting duplicate periods fail the import. Row and
 period diagnostics identify the affected records when available.
 
-`derive_index_changes()` divides a positive period-end index level by its
-immediately preceding level and subtracts one. The result belongs to the
-period of the later level. Total-return indices yield total returns, price
-indices yield price returns, and consumer price indices yield inflation.
-The method preserves frequency, currency, conventions, source references,
+`derive_index_changes()` divides a positive index level by the immediately
+preceding level and subtracts one. The result belongs to the later
+observation's period. Investment total-return and price-return changes
+still require period-end levels and use
+`consecutive-historical-index-changes` version 1. It also remains available
+for CPI series explicitly measured at period-end.
+
+CPI tagged `REFERENCE_PERIOD` or `PERIOD_AVERAGE` uses
+`consecutive-cpi-reference-period-changes` version 1. It measures inflation
+between comparable published reference-period values. An investment
+holding-period return uses period-end levels as valuation boundaries.
+The CPI change keeps its original timing through the exact linked input
+and labels the derived change with the later calendar period.
+
+Both methods preserve frequency, currency, conventions, source references,
 and the precise input series hash. Results round half-even to 24
-fractional places using an 80-digit Decimal calculation context. A first
-level or a nonconsecutive or missing prior level leaves the change
-unavailable. A missing current level keeps its reason, and absent periods
-stay absent. A January level of 100, missing February, and March level of
-110 yields no March one-month change.
+fractional places using an 80-digit Decimal context and require a positive
+growth factor. A first level or a missing or nonconsecutive prior level
+leaves the change unavailable. A missing current level keeps its reason.
+A January level of 100, missing February, and March level of 110 yields no
+March one-month change.
 
 ## Releases, local storage, and coverage
 
@@ -143,8 +164,11 @@ last. Files are flushed before a same-directory hard link publishes the
 record atomically without replacing an existing record. A local filesystem
 with hard-link support is required. A failure can leave immutable unreferenced
 dependencies. Repeat writes are safe when bytes match. Storage derives
-filenames from validated hashes, keeps writes under the configured root,
-and rejects redirecting symlinks. Source filenames are metadata.
+filenames from validated hashes, checks paths against the configured root,
+and rejects redirecting symlinks. Source filenames are metadata. Use an
+operator-controlled local filesystem and limit write access to trusted
+processes. The store has neither access controls for other filesystem users
+nor protection against concurrent hostile directory or file replacement.
 
 `inspect_coverage()` reports earliest and latest present and usable periods,
 explicit missing counts, calendar gaps and contiguous usable segments.
@@ -169,7 +193,7 @@ from moneylab.historical.coverage import inspect_coverage
 from moneylab.historical.imports import import_csv
 from moneylab.historical.provenance import (
     AcquisitionMethod, ArtifactFormat, DataUse, PermissionPolicy, PermissionStatus,
-    RawArtifact, RawRetention, SourceDefinition, SourceSeries, UsagePermission,
+    RawRetention, ScopedRawArtifact, SourceDefinition, SourceSeries, UsagePermission,
 )
 from moneylab.historical.releases import DatasetRelease
 from moneylab.historical.series import CsvSpecification, DateAnchor, Frequency, Measurement, SeriesDefinition, Timing, Unit
@@ -179,26 +203,30 @@ root = Path("historical-data/synthetic-example")
 store = HistoricalStore(root / "store")
 csv_file = root / "example.csv"
 csv_file.write_bytes(b"period,return_percent\n2020-01,2.50\n2020-02,-5.00\n2020-03,0.00\n")
-permissions = PermissionPolicy(Revision("example-permissions", "1"), (
-    UsagePermission(DataUse.ACQUIRE_AND_STORE, PermissionStatus.PERMITTED),
+permissions = PermissionPolicy(Revision("example-permissions", "2"), (
+    UsagePermission(DataUse.RETAIN_RAW_BYTES, PermissionStatus.PERMITTED),
+    UsagePermission(DataUse.RETAIN_NORMALIZED_OBSERVATIONS, PermissionStatus.PERMITTED),
     UsagePermission(DataUse.INTERNAL_RESEARCH, PermissionStatus.PERMITTED),
 ))
-source = SourceDefinition(Revision("synthetic-source", "1"), "Example publisher", "Synthetic returns",
+source = SourceDefinition(Revision("synthetic-source", "2"), "Example publisher", "Synthetic returns",
                           (AcquisitionMethod.LOCAL_FILE,), permissions=permissions)
 data = csv_file.read_bytes()
-artifact = RawArtifact.from_bytes(data, source=source.revision, name=csv_file.name, format=ArtifactFormat.CSV,
-                                 acquisition_method=AcquisitionMethod.LOCAL_FILE, retention=RawRetention.RETAINED,
-                                 acquired_at="2020-04-03T12:00:00Z")
+native = SourceSeries(source.revision, "synthetic-returns")
+artifact = ScopedRawArtifact.from_bytes(
+    data, source=source.revision, name=csv_file.name, format=ArtifactFormat.CSV,
+    acquisition_method=AcquisitionMethod.LOCAL_FILE, retention=RawRetention.RETAINED,
+    acquired_at="2020-04-03T12:00:00Z", source_series=(native,),
+)
 store.save_artifact(artifact, source, data=data)
-definition = SeriesDefinition(Revision("example-return", "1"), "Synthetic total returns", "Example data in USD",
+definition = SeriesDefinition(Revision("example-return", "2"), "Synthetic total returns", "Example data in USD",
                               Measurement.TOTAL_RETURN, Unit.FRACTION, Frequency.MONTHLY, Timing.CALENDAR_PERIOD,
-                              (SourceSeries(source.revision, "synthetic-returns"),), currency="USD")
+                              (native,), currency="USD")
 specification = CsvSpecification("period", "return_percent", True, "%Y-%m", DateAnchor.START,
                                  Unit.PERCENT, Unit.FRACTION)
 history = import_csv(csv_file, definition, artifact, specification)
 print(inspect_coverage(history).usable_segments)
 series_ref = store.save_series(history)
-release = DatasetRelease(Revision("synthetic-collection", "1"), "2020-04-03T12:00:00Z", (series_ref,), (source,))
+release = DatasetRelease(Revision("synthetic-collection", "2"), "2020-04-03T12:00:00Z", (series_ref,), (source,))
 reference = store.save_release(release)
 exact = store.load_release(reference.revision, expected_content_id=reference.content_id)
 print(exact.release.content_id, exact.series[0].artifacts[0].sha256)
@@ -213,7 +241,13 @@ Candidate investigations include government consumer-price, Treasury and
 Federal Reserve series, and academic research returns subject to usage
 rights. Verify coverage, terms, currency and measurement conventions for each
 series and artifact. Release approval depends on those checks and source
-reproducibility.
+reproducibility. Ordinary analyses consume immutable local releases offline.
+
+Construct public provenance locators explicitly from a public endpoint and
+approved non-secret query parameters. Keep credentials, signed transport
+URLs and other authorization material in the acquisition layer. The
+canonical URL checks catch common credential forms as a defensive safeguard.
+The adapter is responsible for deciding which locator is safe to persist.
 
 A future adapter can retrieve bytes, register a source and artifact with its
 actual method, normalize, and publish through the same store. The artifact

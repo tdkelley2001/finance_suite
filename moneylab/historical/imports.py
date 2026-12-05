@@ -20,6 +20,7 @@ from .series import (
 
 CSV_NORMALIZATION = Revision("explicit-historical-csv", "1")
 INDEX_GROWTH = Revision("consecutive-historical-index-changes", "1")
+CPI_PERIOD_CHANGE = Revision("consecutive-cpi-reference-period-changes", "1")
 _DERIVATION_CONTEXT = Context(prec=80, rounding=ROUND_HALF_EVEN)
 _HISTORICAL_QUANTUM = Decimal("1e-24")
 _DATE_PATTERNS = {
@@ -153,12 +154,16 @@ def derive_index_changes(levels: NormalizedSeries, revision: Revision, *, name: 
     """Produce same-frequency changes dated to the period of the later level."""
     definition = levels.definition
     measurement = _INDEX_CHANGES.get(definition.measurement)
-    if measurement is None or definition.timing is not Timing.PERIOD_END:
-        raise HistoricalDataError("index changes require a positive period-end total-return, price, or consumer-price index")
+    if measurement is Measurement.INFLATION and definition.timing in {Timing.REFERENCE_PERIOD, Timing.PERIOD_AVERAGE}:
+        methodology = CPI_PERIOD_CHANGE
+    elif measurement is not None and definition.timing is Timing.PERIOD_END:
+        methodology = INDEX_GROWTH
+    else:
+        raise HistoricalDataError("index changes require period-end levels or explicit CPI reference-period or average levels")
     if revision.id == definition.revision.id:
         raise HistoricalDataError("derived changes require an identity distinct from their source levels")
     target = replace(definition, revision=revision, name=name, meaning=meaning, measurement=measurement,
-                     unit=Unit.FRACTION, timing=Timing.CALENDAR_PERIOD, construction=INDEX_GROWTH)
+                     unit=Unit.FRACTION, timing=Timing.CALENDAR_PERIOD, construction=methodology)
     observations = []
     previous = None
     with localcontext(_DERIVATION_CONTEXT):
@@ -180,5 +185,5 @@ def derive_index_changes(levels: NormalizedSeries, revision: Revision, *, name: 
                                             Quality.DERIVED if missing is None else None, current.source_on,
                                             current.vintage_on, current.artifact_content_id))
             previous = current
-    return NormalizedSeries(target, tuple(observations), Normalization(INDEX_GROWTH, inputs=(levels.reference,)),
+    return NormalizedSeries(target, tuple(observations), Normalization(methodology, inputs=(levels.reference,)),
                             levels.artifacts, levels.limitations)

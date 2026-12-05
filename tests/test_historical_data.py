@@ -16,10 +16,12 @@ from unittest.mock import patch
 from moneylab.domain.values import Revision
 from moneylab.historical._records import HistoricalDataError
 from moneylab.historical.coverage import SeriesRequirement, common_coverage, inspect_coverage, selection_mismatches
-from moneylab.historical.imports import CSV_NORMALIZATION, INDEX_GROWTH, derive_index_changes, import_csv, import_csv_bytes
+from moneylab.historical.imports import (
+    CPI_PERIOD_CHANGE, CSV_NORMALIZATION, INDEX_GROWTH, derive_index_changes, import_csv, import_csv_bytes,
+)
 from moneylab.historical.provenance import (
     AcquisitionMethod, ArtifactFormat, DataUse, PermissionPolicy, PermissionStatus, RawArtifact, RawRetention,
-    SourceDefinition, SourceSeries, UsagePermission,
+    ScopedRawArtifact, SourceDefinition, SourceSeries, UsagePermission, assess_raw_retention,
 )
 from moneylab.historical.releases import DatasetRelease, assess_usage
 from moneylab.historical.series import (
@@ -39,6 +41,8 @@ CONDITIONAL = PermissionStatus.CONDITIONAL
 UNKNOWN = PermissionStatus.UNKNOWN
 RESEARCH = DataUse.INTERNAL_RESEARCH
 STORE = DataUse.ACQUIRE_AND_STORE
+RAW = DataUse.RETAIN_RAW_BYTES
+NORMALIZED = DataUse.RETAIN_NORMALIZED_OBSERVATIONS
 PUBLIC = DataUse.PUBLIC_COMPUTATION
 REDISTRIBUTE = DataUse.RAW_REDISTRIBUTION
 
@@ -68,13 +72,15 @@ def definition(key="returns", *, measurement=Measurement.TOTAL_RETURN, unit=Unit
                             unit, frequency, timing, sources, currency)
 
 
-def artifact(data, *, origin=None, retention=RawRetention.REFERENCE_ONLY, **changes):
+def artifact(data, *, origin=None, retention=RawRetention.REFERENCE_ONLY, source_series=None, **changes):
     fields = {
         "source": (origin or source()).revision, "name": "fixture.csv", "format": ArtifactFormat.CSV,
         "acquisition_method": AcquisitionMethod.LOCAL_FILE, "retention": retention,
         "acquired_at": WHEN, "vintage_on": VINTAGE, "retrieval_url": "https://example.test/data?series_id=fixture",
     }
     fields.update(changes)
+    if source_series is not None:
+        return ScopedRawArtifact.from_bytes(data, source_series=source_series, **fields)
     return RawArtifact.from_bytes(data, **fields)
 
 
@@ -338,6 +344,52 @@ class CsvAndLineageTests(unittest.TestCase):
         self.assertEqual(derived.observations[4].missing, MissingReason.UNAVAILABLE)
         self.assertEqual(inspect_coverage(derived).gaps, (Period(date(2020, 5, 1), date(2020, 6, 1)),))
 
+    def test_cpi_reference_period_and_average_produce_inflation_and_deflation(self):
+        data = b"date,value\n2020-01,100\n2020-02,105\n2020-03,102.9\n"
+        spec = layout(source_unit=Unit.INDEX_POINTS, target_unit=Unit.INDEX_POINTS)
+        for timing in (Timing.REFERENCE_PERIOD, Timing.PERIOD_AVERAGE):
+            with self.subTest(timing=timing):
+                declared = replace(levels(Measurement.CONSUMER_PRICE_INDEX, currency=None), timing=timing)
+                before = imported(data, series=declared, spec=spec)
+                raw_json = before.to_json()
+                derived = changes(before)
+                self.assertEqual(before.to_json(), raw_json)
+                self.assertIs(before.definition.timing, timing)
+                self.assertEqual(derived.normalization.inputs, (before.reference,))
+                self.assertEqual(derived.artifacts, before.artifacts)
+                self.assertEqual(derived.normalization.methodology, CPI_PERIOD_CHANGE)
+                self.assertEqual(derived.definition.construction, CPI_PERIOD_CHANGE)
+                self.assertIs(derived.definition.measurement, Measurement.INFLATION)
+                self.assertIs(derived.definition.timing, Timing.CALENDAR_PERIOD)
+                self.assertEqual([item.value for item in derived.observations], [None, D(".05"), D("-.02")])
+                self.assertEqual(derived.observations[1].period, Period(date(2020, 2, 1), date(2020, 3, 1)))
+        self.assertEqual(changes(normalized(levels(Measurement.CONSUMER_PRICE_INDEX), [
+            (date(2020, 1, 1), "100"), (date(2020, 2, 1), "105"),
+        ])).normalization.methodology, INDEX_GROWTH)
+
+    def test_cpi_missing_prior_and_nonconsecutive_periods_use_no_longer_interval(self):
+        declared = replace(levels(Measurement.CONSUMER_PRICE_INDEX), timing=Timing.REFERENCE_PERIOD)
+        points = [(1, 100), (2, None), (3, 110), (4, "112.2"), (6, 120)]
+        original = normalized(declared, [(date(2020, month, 1), level) for month, level in points])
+        result = changes(original)
+        self.assertEqual([item.value for item in result.observations], [None, None, None, D(".02"), None])
+        self.assertIs(result.observations[1].missing, MissingReason.UNREPORTED)
+        self.assertIs(result.observations[2].missing, MissingReason.UNAVAILABLE)
+        self.assertIs(result.observations[-1].missing, MissingReason.UNAVAILABLE)
+        self.assertEqual(inspect_coverage(result).gaps, (Period(date(2020, 5, 1), date(2020, 6, 1)),))
+        with self.assertRaisesRegex(HistoricalDataError, "positive growth factor"):
+            changes(normalized(declared, [(date(2020, 1, 1), 100), (date(2020, 2, 1), "1e-24")]))
+
+    def test_reference_period_and_average_investment_indices_cannot_become_returns(self):
+        for measurement in (Measurement.PRICE_INDEX, Measurement.TOTAL_RETURN_INDEX):
+            for timing in (Timing.REFERENCE_PERIOD, Timing.PERIOD_AVERAGE):
+                declared = replace(levels(measurement), timing=timing)
+                source_series = normalized(declared, [(date(2020, 1, 1), 100), (date(2020, 2, 1), 105)])
+                with self.subTest(timing=timing, measurement=measurement), self.assertRaisesRegex(
+                    HistoricalDataError, "period-end levels",
+                ):
+                    changes(source_series)
+
 
 class PermissionTests(unittest.TestCase):
     def test_usage_states_and_independent_rights(self):
@@ -436,10 +488,12 @@ class HistoricalStorageTests(unittest.TestCase):
         temporary = TemporaryDirectory(dir=ROOT)
         self.addCleanup(temporary.cleanup)
         self.store = HistoricalStore(Path(temporary.name, "store"))
-        self.origin = source(permissions=policy("offline-terms", (STORE, PERMITTED), (RESEARCH, PERMITTED)))
+        self.origin = source(permissions=policy("offline-terms", (RAW, PERMITTED), (NORMALIZED, PERMITTED),
+                                               (RESEARCH, PERMITTED)))
 
     def _write(self, data, *, retention=RawRetention.RETAINED, series=None, **provenance):
-        item = artifact(data, origin=self.origin, retention=retention, **provenance)
+        series = series or definition()
+        item = artifact(data, origin=self.origin, retention=retention, source_series=series.sources, **provenance)
         self.store.save_artifact(item, self.origin, data=data if retention is RawRetention.RETAINED else None)
         record = imported(data, series=series, raw=item)
         return self.store.save_series(record)
@@ -479,7 +533,8 @@ class HistoricalStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(HistoricalDataError, "not retained"):
             self.store.load_raw(self.store.load_series(ref).artifacts[0])
         restricted = source("restricted")
-        restricted_raw = artifact(data, origin=restricted, retention=RawRetention.RETAINED)
+        restricted_raw = artifact(data, origin=restricted, retention=RawRetention.RETAINED,
+                                  source_series=(SourceSeries(restricted.revision, "restricted"),))
         with self.assertRaisesRegex(HistoricalDataError, "requires explicit"):
             self.store.save_artifact(restricted_raw, restricted, data=data)
         with self.assertRaisesRegex(HistoricalDataError, "different content"):
@@ -530,6 +585,7 @@ class HistoricalStorageTests(unittest.TestCase):
         child = changes(parent)
         with self.assertRaisesRegex(HistoricalDataError, "missing"):
             self.store.save_series(child)
+        self.store.save_source(self.origin)
         self.store.save_series(parent)
         stripped = replace(child, definition=replace(child.definition, sources=(SourceSeries(source("other").revision, "a"),)))
         with self.assertRaisesRegex(HistoricalDataError, "preserve all contributing"):
@@ -586,12 +642,13 @@ class HistoricalStorageTests(unittest.TestCase):
         code = """
 import sys
 sys.path.insert(0, "tests")
-from test_historical_data import HistoricalStore, artifact, imported, release_for, source, RESEARCH
+from test_historical_data import HistoricalStore, artifact, imported, release_for, source, policy, NORMALIZED, PERMITTED, RESEARCH
 data = b"date,value\\n2020-01,5.25\\n"
 history = imported(data)
 repository = HistoricalStore(sys.argv[1])
-repository.save_artifact(artifact(data), source())
-release = release_for(repository.save_series(history))
+publisher = source(permissions=policy("storage-only", (NORMALIZED, PERMITTED)))
+repository.save_artifact(artifact(data), publisher)
+release = release_for(repository.save_series(history), sources=(publisher,))
 ref = repository.save_release(release)
 loaded = repository.load_release(ref.revision, expected_content_id=ref.content_id)
 assert loaded.series == (history,)
@@ -599,3 +656,126 @@ assert not loaded.assess_usage(RESEARCH).explicitly_permitted
 assert not any(item.split(".")[0] in {"numpy", "streamlit", "supabase", "suite"} for item in sys.modules)
 """
         subprocess.run([sys.executable, "-S", "-c", code, str(self.store.root)], cwd=ROOT, check=True)
+
+    def test_native_prohibition_and_condition_block_raw_retention_before_writing(self):
+        data = b"date,value\n2020-01,5\n"
+        for rule in ((RAW, PROHIBITED), (RAW, CONDITIONAL, "Required written approval")):
+            with self.subTest(rule=rule):
+                link = SourceSeries(self.origin.revision, "synthetic-series", policy("native-terms", rule))
+                raw = artifact(data, origin=self.origin, retention=RawRetention.RETAINED, source_series=(link,))
+                self.assertIs(assess_raw_retention(raw, self.origin).status, rule[1])
+                with self.assertRaisesRegex(HistoricalDataError, f"raw retention.*{rule[1].value}.*synthetic-series"):
+                    self.store.save_artifact(raw, self.origin, data=data)
+        self.assertEqual(list(self.store.root.iterdir()), [])
+
+    def test_artifact_restrictions_distinguish_raw_from_normalized_retention(self):
+        data = b"date,value\n2020-01,5\n"
+        link = definition().sources
+        raw_blocked = artifact(data, origin=self.origin, retention=RawRetention.RETAINED, source_series=link,
+                               permissions=policy("raw-restriction", (RAW, PROHIBITED)))
+        with self.assertRaisesRegex(HistoricalDataError, "raw retention.*prohibited"):
+            self.store.save_artifact(raw_blocked, self.origin, data=data)
+        reference_only = replace(raw_blocked, retention=RawRetention.REFERENCE_ONLY)
+        self.store.save_artifact(reference_only, self.origin)
+        allowed = imported(data, raw=reference_only)
+        self.assertEqual(self.store.load_series(self.store.save_series(allowed)), allowed)
+        self.assertFalse((self.store.root / "raw").exists())
+        self.assertFalse(assess_usage([allowed], [self.origin], PUBLIC).explicitly_permitted)
+
+        normalized_blocked = replace(raw_blocked, permissions=policy("observations-restriction", (NORMALIZED, PROHIBITED)))
+        self.store.save_artifact(normalized_blocked, self.origin, data=data)
+        self.assertEqual(self.store.load_raw(normalized_blocked), data)
+        denied = imported(data, raw=normalized_blocked)
+        with self.assertRaisesRegex(HistoricalDataError, "normalized retention.*prohibited"):
+            self.store.save_series(denied)
+        self.assertFalse((self.store.root / "series" / f"{denied.content_id}.json").exists())
+
+    def test_mixed_artifact_requires_whole_inventory_raw_but_checks_selected_observations(self):
+        data = b"date,first,second\n2020-01,5,7\n"
+        permitted = SourceSeries(self.origin.revision, "first")
+        restricted = SourceSeries(self.origin.revision, "second", policy(
+            "second-terms", (RAW, PROHIBITED), (NORMALIZED, CONDITIONAL, "Separate approval"),
+        ))
+        inventory = [restricted, permitted]
+        raw = artifact(data, origin=self.origin, retention=RawRetention.RETAINED, source_series=inventory)
+        inventory.clear()
+        self.assertEqual(raw.source_series, (permitted, restricted))
+        self.assertEqual(RawArtifact.from_json(raw.to_json()), raw)
+        self.assertEqual(ScopedRawArtifact.from_json(raw.to_json()), raw)
+        with self.assertRaisesRegex(HistoricalDataError, "raw retention.*prohibited.*second"):
+            self.store.save_artifact(raw, self.origin, data=data)
+        ref = replace(raw, retention=RawRetention.REFERENCE_ONLY)
+        self.store.save_artifact(ref, self.origin)
+
+        chosen = imported(data, series=definition("first", sources=(permitted,)), spec=layout(value_column="first"), raw=ref)
+        self.assertEqual(chosen.observations[0].value, D(".05"))
+        self.assertEqual(self.store.load_series(self.store.save_series(chosen)), chosen)
+        self.assertIs(assess_usage([chosen], [self.origin], RAW).status, PROHIBITED)
+        renamed = SourceSeries(self.origin.revision, "second")
+        denied = imported(data, series=definition("second", sources=(renamed,)), spec=layout(value_column="second"), raw=ref)
+        with self.assertRaisesRegex(HistoricalDataError, "normalized retention.*conditional.*second"):
+            self.store.save_series(denied)
+        self.assertFalse((self.store.root / "series" / f"{denied.content_id}.json").exists())
+        self.assertFalse((self.store.root / "raw").exists())
+        with self.assertRaisesRegex(HistoricalDataError, "inventory must include"):
+            imported(data, series=definition(), spec=layout(value_column="first"), raw=ref)
+
+    def test_reference_only_metadata_and_legacy_grant_cannot_authorize_normalized_retention(self):
+        data = b"date,value\n2020-01,5\n"
+        legacy = source(permissions=policy("legacy", (STORE, PERMITTED)))
+        metadata = artifact(data, origin=legacy)
+        self.store.save_artifact(metadata, legacy)
+        self.assertEqual(self.store.load_artifact(metadata.content_id), metadata)
+        history = imported(data, raw=metadata)
+        with self.assertRaisesRegex(HistoricalDataError, "normalized retention.*unknown"):
+            self.store.save_series(history)
+        missing_inventory = replace(metadata, retention=RawRetention.RETAINED)
+        with self.assertRaisesRegex(HistoricalDataError, "raw retention.*inventory"):
+            self.store.save_artifact(missing_inventory, legacy, data=data)
+        scoped = artifact(data, origin=legacy, retention=RawRetention.RETAINED, source_series=definition().sources)
+        self.store.save_artifact(scoped, legacy, data=data)
+        retained = imported(data, raw=scoped)
+        with self.assertRaisesRegex(HistoricalDataError, "normalized retention.*unknown"):
+            self.store.save_series(retained)
+        self.assertFalse((self.store.root / "series").exists())
+        self.assertEqual(self.store.list_releases(), ())
+
+    def test_native_normalized_restrictions_and_release_policy_cannot_be_bypassed(self):
+        data = b"date,value\n2020-01,5\n"
+        metadata = artifact(data, origin=self.origin)
+        self.store.save_artifact(metadata, self.origin)
+        for rule in ((NORMALIZED, PROHIBITED), (NORMALIZED, CONDITIONAL, "Source permission pending"),
+                     (STORE, PROHIBITED), (NORMALIZED, UNKNOWN)):
+            with self.subTest(rule=rule):
+                rights = policy("normalized-native-terms", rule)
+                restricted = definition(sources=(SourceSeries(self.origin.revision, "synthetic-series", rights),))
+                history = imported(data, series=restricted, raw=metadata)
+                with self.assertRaisesRegex(HistoricalDataError, f"normalized retention.*{rule[1].value}"):
+                    self.store.save_series(history)
+        self.assertFalse((self.store.root / "series").exists())
+        allowed = self.store.save_series(imported(data, raw=metadata))
+        release = release_for(allowed, sources=(self.origin,))
+        with self.assertRaisesRegex(HistoricalDataError, "release publication.*prohibited"):
+            self.store.save_release(replace(release, permissions=policy("release-block", (NORMALIZED, PROHIBITED))))
+        self.assertEqual(self.store.list_releases(), ())
+        self.assertEqual(self.store.save_release(release).revision, release.revision)
+
+    def test_derived_retention_reassesses_exact_ancestor_evidence(self):
+        legacy = source(permissions=policy("legacy-raw-only", (STORE, PERMITTED)))
+        self.store.save_source(legacy)
+        grandparent = normalized(levels(), [(date(2020, 1, 1), 100), (date(2020, 2, 1), 105)])
+        metadata = artifact(b"synthetic contributing file", origin=legacy, source_series=grandparent.definition.sources,
+                            permissions=policy("artifact-observations", (NORMALIZED, PERMITTED)))
+        self.store.save_artifact(metadata, legacy)
+        parent = replace(changes(grandparent), artifacts=(metadata,))
+        child = replace(parent, definition=replace(parent.definition, revision=Revision("child", "1")),
+                        observations=tuple(replace(item, series_id="child") for item in parent.observations),
+                        normalization=replace(parent.normalization, inputs=(parent.reference,)))
+        # Seed records from the reviewed storage behavior, before normalized retention was checked.
+        for archived in (grandparent, parent):
+            self.store._put(self.store._path("series", archived.content_id), archived.to_json().encode("utf-8"))
+        self.assertTrue(self.store.load_series(grandparent.reference).observations)
+        with self.assertRaisesRegex(HistoricalDataError, "normalized retention.*unknown.*levels"):
+            self.store.save_series(child)
+        self.assertFalse((self.store.root / "series" / f"{child.content_id}.json").exists())
+        self.assertEqual(self.store.list_releases(), ())

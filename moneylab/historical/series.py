@@ -9,7 +9,7 @@ from moneylab._calendar import month_boundary
 from moneylab.domain.values import Revision, calendar_date, currency_code, distinct_ids, distinct_records, identifier
 
 from ._records import CanonicalRecord, HistoricalDataError, require_digest, require_revision
-from .provenance import ArtifactFormat, RawArtifact, SourceSeries
+from .provenance import ArtifactFormat, RawArtifact, ScopedRawArtifact, SourceSeries
 
 
 class Measurement(str, Enum):
@@ -48,6 +48,7 @@ class Frequency(str, Enum):
 
 class Timing(str, Enum):
     CALENDAR_PERIOD = "calendar_period"
+    REFERENCE_PERIOD = "reference_period"
     PERIOD_END = "period_end"
     PERIOD_AVERAGE = "period_average"
     POINT_IN_TIME = "point_in_time"
@@ -345,7 +346,7 @@ class NormalizedSeries(CanonicalRecord):
     definition: SeriesDefinition
     observations: tuple[Observation, ...]
     normalization: Normalization
-    artifacts: tuple[RawArtifact, ...] = ()
+    artifacts: tuple[ScopedRawArtifact | RawArtifact, ...] = ()
     limitations: str = ""
     schema_version: int = 1
 
@@ -360,6 +361,12 @@ class NormalizedSeries(CanonicalRecord):
         observed_sources = {item.source for item in self.definition.sources}
         if any(item.source not in observed_sources for item in artifacts):
             raise HistoricalDataError("artifact source must match a declared source revision")
+        native_series = {(item.source, item.source_series_id) for item in self.definition.sources}
+        for artifact in artifacts:
+            if isinstance(artifact, ScopedRawArtifact) and not any(
+                (item.source, item.source_series_id) in native_series for item in artifact.source_series
+            ):
+                raise HistoricalDataError("artifact inventory must include a contributing native series")
         csv = self.normalization.csv
         if csv is not None and (csv.target_unit is not self.definition.unit
                                 or not any(item.format is ArtifactFormat.CSV for item in artifacts)):

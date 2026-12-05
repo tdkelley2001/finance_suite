@@ -10,15 +10,23 @@ from moneylab.domain.values import Revision
 
 from ._records import CanonicalRecord, HistoricalDataError, digest, require_digest, require_revision
 from .provenance import (
-    DataUse, RawArtifact, RawRetention, SourceDefinition, assess_findings, permission_findings, verify_artifact_source,
+    DataUse, PermissionStatus, RawArtifact, RawRetention, SourceDefinition, assess_raw_retention, verify_artifact_source,
 )
-from .releases import DatasetRelease, LoadedDataset, validate_sources
+from .releases import DatasetRelease, LoadedDataset, assess_usage, validate_sources
 from .series import NormalizedSeries, SeriesReference
 
 
 def _revision_key(revision) -> str:
     require_revision(revision)
     return digest(_codec.dumps(revision).encode("utf-8"))
+
+
+def _require_retention(assessment, label):
+    if not assessment.explicitly_permitted:
+        scopes = sorted({item.scope for item in assessment.findings if item.status is not PermissionStatus.PERMITTED})
+        raise HistoricalDataError(
+            f"{label} requires explicit permission ({assessment.status.value}): {', '.join(scopes)}",
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,10 +139,7 @@ class HistoricalStore:
             raise HistoricalDataError("expected a raw artifact reference")
         verify_artifact_source(artifact, source)
         if artifact.retention is RawRetention.RETAINED:
-            use = DataUse.ACQUIRE_AND_STORE
-            findings = permission_findings(use, artifact.name, (source.permissions, artifact.permissions))
-            if not assess_findings(use, findings).explicitly_permitted:
-                raise HistoricalDataError("raw retention requires explicit acquisition and storage permission")
+            _require_retention(assess_raw_retention(artifact, source), "raw retention")
             artifact.verify(data)
         elif data is not None:
             raise HistoricalDataError("reference-only artifacts do not retain source bytes")
@@ -173,7 +178,12 @@ class HistoricalStore:
     def save_series(self, series: NormalizedSeries) -> SeriesReference:
         if not isinstance(series, NormalizedSeries):
             raise HistoricalDataError("expected a normalized historical series")
-        self._verify_dependencies(series, {})
+        ancestry = {}
+        self._verify_dependencies(series, ancestry)
+        source_revisions = {link.source for item in (series, *ancestry.values()) for link in item.definition.sources}
+        registry = tuple(self.load_source(revision) for revision in source_revisions)
+        assessment = assess_usage((series,), registry, DataUse.RETAIN_NORMALIZED_OBSERVATIONS, lineage=ancestry.values())
+        _require_retention(assessment, "normalized retention")
         reference = series.reference
         self._put(self._path("series", reference.content_id), series.to_json().encode("utf-8"))
         return reference
@@ -210,7 +220,8 @@ class HistoricalStore:
     def save_release(self, release: DatasetRelease) -> ReleaseReference:
         if not isinstance(release, DatasetRelease):
             raise HistoricalDataError("expected a dataset release")
-        self._resolve_release(release, publish=True)
+        dataset = self._resolve_release(release, publish=True)
+        _require_retention(dataset.assess_usage(DataUse.RETAIN_NORMALIZED_OBSERVATIONS), "release publication")
         reference = ReleaseReference(release.revision, release.content_id)
         manifest = _Manifest(reference.content_id, release)
         self._put(self._path("releases", _revision_key(reference.revision)), manifest.to_json().encode("utf-8"))

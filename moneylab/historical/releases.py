@@ -8,8 +8,8 @@ from moneylab.domain.values import Revision, calendar_date, distinct_ids, distin
 
 from ._records import CanonicalRecord, HistoricalDataError, require_revision, utc_timestamp
 from .provenance import (
-    DataUse, PermissionFinding, PermissionPolicy, PermissionStatus, SourceDefinition, UsageAssessment,
-    _check_policy, assess_findings,
+    DataUse, PermissionFinding, PermissionPolicy, PermissionStatus, ScopedRawArtifact, SourceDefinition, UsageAssessment,
+    _check_policy, assess_findings, assess_raw_retention,
     permission_findings, verify_artifact_source,
 )
 from .series import NormalizedSeries, SeriesReference
@@ -59,6 +59,18 @@ def validate_sources(series: NormalizedSeries, sources: dict[Revision, SourceDef
         verify_artifact_source(artifact, sources[artifact.source])
 
 
+def _contributing_artifact_policies(artifacts, link):
+    for artifact in artifacts:
+        if artifact.source != link.source:
+            continue
+        if isinstance(artifact, ScopedRawArtifact):
+            for native in artifact.source_series:
+                if native.source_series_id == link.source_series_id:
+                    yield artifact, (artifact.permissions, native.permissions)
+        else:
+            yield artifact, (artifact.permissions,)
+
+
 def assess_usage(series, sources, use: DataUse, *, lineage=(), release_permissions=None) -> UsageAssessment:
     """Intersect applicable declarations for every selected source and artifact."""
     registry = {item.revision: item for item in distinct_records(
@@ -83,16 +95,20 @@ def assess_usage(series, sources, use: DataUse, *, lineage=(), release_permissio
             else:
                 findings.append(PermissionFinding(f"lineage/{reference.content_id}", PermissionStatus.UNKNOWN))
         validate_sources(item, registry)
+        if use is DataUse.RETAIN_RAW_BYTES:
+            if not item.artifacts:
+                findings.append(PermissionFinding(f"{item.definition.revision.id}/raw artifacts", PermissionStatus.UNKNOWN))
+            for artifact in item.artifacts:
+                findings.extend(assess_raw_retention(artifact, registry[artifact.source]).findings)
         for link in item.definition.sources:
             source = registry[link.source]
-            artifacts = tuple(record for record in item.artifacts if record.source == link.source)
-            for artifact in artifacts or (None,):
-                scope = f"{item.definition.revision.id}/{source.revision.id}/{link.source_series_id}"
-                policies = (source.permissions, link.permissions)
-                if artifact is not None:
-                    scope += f"/{artifact.content_id}"
-                    policies += (artifact.permissions,)
+            artifacts = tuple(_contributing_artifact_policies(item.artifacts, link))
+            scope = f"{item.definition.revision.id}/{source.revision.id}/{link.source_series_id}"
+            policies = (source.permissions, link.permissions)
+            if not artifacts:
                 findings.extend(permission_findings(use, scope, policies))
+            for artifact, additional in artifacts:
+                findings.extend(permission_findings(use, f"{scope}/{artifact.content_id}", policies + additional))
     return assess_findings(use, findings)
 
 

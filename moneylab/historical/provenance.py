@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 
+from moneylab import _codec
 from moneylab.domain.values import Revision, calendar_date, distinct_records, identifier
 
 from ._records import CanonicalRecord, HistoricalDataError, digest, public_url, require_digest, require_revision, utc_timestamp
@@ -11,6 +12,8 @@ from ._records import CanonicalRecord, HistoricalDataError, digest, public_url, 
 
 class DataUse(str, Enum):
     ACQUIRE_AND_STORE = "acquire_and_store"
+    RETAIN_RAW_BYTES = "retain_raw_bytes"
+    RETAIN_NORMALIZED_OBSERVATIONS = "retain_normalized_observations"
     INTERNAL_RESEARCH = "internal_research"
     PUBLIC_COMPUTATION = "public_computation"
     DERIVED_OUTPUT_DISPLAY = "derived_output_display"
@@ -176,9 +179,36 @@ class RawArtifact(CanonicalRecord):
             raise HistoricalDataError("expected original source bytes")
         return cls(sha256=digest(data), byte_size=len(data), **metadata)
 
+    @classmethod
+    def from_json(cls, payload: str):
+        record_type = ScopedRawArtifact | RawArtifact if cls is RawArtifact else cls
+        try:
+            return _codec.loads(payload, record_type)
+        except HistoricalDataError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise HistoricalDataError(str(exc)) from exc
+
     def verify(self, data: bytes) -> None:
         if not isinstance(data, bytes) or len(data) != self.byte_size or digest(data) != self.sha256:
             raise HistoricalDataError("source bytes differ from the recorded artifact size or hash")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScopedRawArtifact(RawArtifact):
+    """Artifact whose full native-series inventory is known."""
+
+    source_series: tuple[SourceSeries, ...]
+    schema_version: int = 2
+
+    def __post_init__(self):
+        RawArtifact.__post_init__(self)
+        if type(self.schema_version) is not int or self.schema_version != 2:
+            raise HistoricalDataError("unsupported scoped artifact schema")
+        records = distinct_records(self.source_series, SourceSeries, key=lambda item: item.source_series_id)
+        if not records or any(item.source != self.source for item in records):
+            raise HistoricalDataError("artifact inventory requires native series from the exact source revision")
+        object.__setattr__(self, "source_series", records)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,10 +234,21 @@ def permission_findings(use, scope, policies, *, require_evidence=True):
     if not isinstance(use, DataUse):
         raise HistoricalDataError("expected a requested data use")
     active = tuple(PermissionFinding(scope, item.status, policy, item.conditions)
-                   for policy in policies if policy is not None for item in policy.rules if item.use is use)
+                   for policy in policies if policy is not None for item in policy.rules if _applies_to_use(item, use))
     if require_evidence and not active:
         return (PermissionFinding(scope, PermissionStatus.UNKNOWN),)
     return active
+
+
+def _applies_to_use(rule: UsagePermission, use: DataUse) -> bool:
+    if rule.use is use:
+        return True
+    if rule.use is not DataUse.ACQUIRE_AND_STORE:
+        return False
+    # The original positive rule was enforced only for source bytes.
+    return use is DataUse.RETAIN_RAW_BYTES or (
+        use is DataUse.RETAIN_NORMALIZED_OBSERVATIONS and rule.status is not PermissionStatus.PERMITTED
+    )
 
 
 def assess_findings(use, findings) -> UsageAssessment:
@@ -224,3 +265,19 @@ def verify_artifact_source(artifact: RawArtifact, source: SourceDefinition) -> N
         raise HistoricalDataError("artifact must reference the exact registered source revision")
     if artifact.acquisition_method not in source.acquisition_methods:
         raise HistoricalDataError("artifact acquisition method is absent from its source definition")
+
+
+def assess_raw_retention(artifact: RawArtifact, source: SourceDefinition) -> UsageAssessment:
+    """Assess raw-byte retention across the declared native inventory."""
+    verify_artifact_source(artifact, source)
+    use = DataUse.RETAIN_RAW_BYTES
+    if not isinstance(artifact, ScopedRawArtifact):
+        declared = permission_findings(use, artifact.name, (source.permissions, artifact.permissions),
+                                       require_evidence=False)
+        missing = PermissionFinding(f"{artifact.name}/native-series inventory", PermissionStatus.UNKNOWN)
+        return assess_findings(use, (*declared, missing))
+    findings = []
+    for link in artifact.source_series:
+        scope = f"{source.revision.id}/{link.source_series_id}/{artifact.name}"
+        findings.extend(permission_findings(use, scope, (source.permissions, link.permissions, artifact.permissions)))
+    return assess_findings(use, findings)
