@@ -138,3 +138,7 @@ same exact path reference for replay. The M04A financial path driver still
 accepts direct and constant position exposures. Tests of the
 [stochastic methodology](STOCHASTIC_ECONOMICS.md) verify common-path
 financial execution and separate the generator from any financial strategy.
+
+The [historical data library](HISTORICAL_DATA.md) can inspect contiguous
+usable observation windows. Historical replay and the mapping of measured
+series into executable economic observations are separate methodologies.

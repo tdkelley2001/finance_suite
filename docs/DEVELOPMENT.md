@@ -26,6 +26,11 @@ economic inputs to the same monthly execution loop as M03.
 [stochastic methodology](STOCHASTIC_ECONOMICS.md) and the existing NumPy pin.
 Loading paths and executing projections stay independent of NumPy.
 
+`moneylab/historical/` owns [offline historical evidence](HISTORICAL_DATA.md),
+including explicit local CSV imports and verified dataset releases. Use an
+ignored `historical-data/` directory or a separate local root for raw and
+normalized data. Source acquisition credentials belong outside the store.
+
 `moneylab/investment/` defines [investment inputs](INVESTMENT_DOMAIN.md),
 resolves opening sleeves and single-period returns, and derives portfolio
 group summaries. `moneylab/projection/portfolio_execution.py` binds those
