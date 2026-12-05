@@ -28,6 +28,7 @@ money_lab_state.json
 state/
 states/
 storage/
+historical-data/
 instance/
 *.db
 *.sqlite

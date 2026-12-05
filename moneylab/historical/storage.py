@@ -1,0 +1,238 @@
+"""Content-addressed local storage and no-clobber release publication."""
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from moneylab import _codec
+from moneylab.domain.values import Revision
+
+from ._records import CanonicalRecord, HistoricalDataError, digest, require_digest, require_revision
+from .provenance import (
+    DataUse, RawArtifact, RawRetention, SourceDefinition, assess_findings, permission_findings, verify_artifact_source,
+)
+from .releases import DatasetRelease, LoadedDataset, validate_sources
+from .series import NormalizedSeries, SeriesReference
+
+
+def _revision_key(revision) -> str:
+    require_revision(revision)
+    return digest(_codec.dumps(revision).encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseReference:
+    revision: Revision
+    content_id: str
+
+    def __post_init__(self):
+        require_revision(self.revision)
+        require_digest(self.content_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _Manifest(CanonicalRecord):
+    content_id_recorded: str
+    release: DatasetRelease
+
+    def __post_init__(self):
+        require_digest(self.content_id_recorded)
+        if not isinstance(self.release, DatasetRelease) or self.release.content_id != self.content_id_recorded:
+            raise HistoricalDataError("dataset release manifest content ID does not match the release")
+
+
+class HistoricalStore:
+    """Store immutable records under an explicitly configured local directory."""
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _directory(self, section):
+        path = self.root / section
+        self._within_root(path)
+        return path
+
+    def _within_root(self, path):
+        # Resolve the directory to detect redirected parents. A newly created
+        # hard-link leaf on Windows need not resolve to the name used to open it.
+        anchor = path if path.is_dir() else path.parent
+        if (not path.is_relative_to(self.root) or path.is_symlink()
+                or not anchor.resolve().is_relative_to(self.root)):
+            raise HistoricalDataError("historical storage path leaves its configured root or uses a symlink")
+
+    def _path(self, section, key, suffix=".json"):
+        require_digest(key)
+        path = self._directory(section) / (key + suffix)
+        self._within_root(path)
+        return path
+
+    def _read(self, path):
+        self._within_root(path)
+        try:
+            return path.read_bytes()
+        except OSError as exc:
+            raise HistoricalDataError(f"missing or unreadable stored historical record {path.name}") from exc
+
+    def _record(self, path, expected_type, content_id=None):
+        data = self._read(path)
+        if content_id is not None and digest(data) != content_id:
+            raise HistoricalDataError(f"stored {expected_type.__name__} content ID mismatch")
+        try:
+            result = expected_type.from_json(data.decode("utf-8"))
+        except ValueError as exc:
+            raise HistoricalDataError(f"invalid stored {expected_type.__name__}: {exc}") from exc
+        if result.to_json().encode("utf-8") != data:
+            raise HistoricalDataError(f"stored {expected_type.__name__} is not canonical")
+        return result
+
+    def _put(self, path, data):
+        self._within_root(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._within_root(path.parent)
+        if path.exists():
+            if self._read(path) != data:
+                raise HistoricalDataError(f"immutable historical record already exists with different content: {path.name}")
+            return
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, prefix=".pending-", delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._within_root(path)
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                if self._read(path) != data:
+                    raise HistoricalDataError(
+                        f"immutable historical record already exists with different content: {path.name}",
+                    ) from None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def save_source(self, source: SourceDefinition) -> str:
+        if not isinstance(source, SourceDefinition):
+            raise HistoricalDataError("expected a versioned source definition")
+        self._put(self._path("sources", _revision_key(source.revision)), source.to_json().encode("utf-8"))
+        return source.content_id
+
+    def load_source(self, revision: Revision) -> SourceDefinition:
+        source = self._record(self._path("sources", _revision_key(revision)), SourceDefinition)
+        if source.revision != revision:
+            raise HistoricalDataError("stored source revision differs from the requested revision")
+        return source
+
+    def save_artifact(self, artifact: RawArtifact, source: SourceDefinition, *, data: bytes | None = None) -> str:
+        if not isinstance(artifact, RawArtifact):
+            raise HistoricalDataError("expected a raw artifact reference")
+        verify_artifact_source(artifact, source)
+        if artifact.retention is RawRetention.RETAINED:
+            use = DataUse.ACQUIRE_AND_STORE
+            findings = permission_findings(use, artifact.name, (source.permissions, artifact.permissions))
+            if not assess_findings(use, findings).explicitly_permitted:
+                raise HistoricalDataError("raw retention requires explicit acquisition and storage permission")
+            artifact.verify(data)
+        elif data is not None:
+            raise HistoricalDataError("reference-only artifacts do not retain source bytes")
+        self.save_source(source)
+        if artifact.retention is RawRetention.RETAINED:
+            self._put(self._path("raw", artifact.sha256, ".bin"), data)
+        key = artifact.content_id
+        self._put(self._path("artifacts", key), artifact.to_json().encode("utf-8"))
+        return key
+
+    def load_raw(self, artifact: RawArtifact) -> bytes:
+        if artifact.retention is not RawRetention.RETAINED:
+            raise HistoricalDataError("source bytes were not retained for this artifact reference")
+        data = self._read(self._path("raw", artifact.sha256, ".bin"))
+        artifact.verify(data)
+        return data
+
+    def load_artifact(self, content_id: str) -> RawArtifact:
+        artifact = self._record(self._path("artifacts", content_id), RawArtifact, content_id)
+        verify_artifact_source(artifact, self.load_source(artifact.source))
+        if artifact.retention is RawRetention.RETAINED:
+            self.load_raw(artifact)
+        return artifact
+
+    def _verify_dependencies(self, series, memo):
+        for artifact in series.artifacts:
+            if self.load_artifact(artifact.content_id) != artifact:
+                raise HistoricalDataError("normalized series artifact differs from the registered artifact")
+        sources = set(series.definition.sources)
+        raw = set(series.artifacts)
+        for reference in series.normalization.inputs:
+            parent = self._load_series(reference, memo)
+            if not set(parent.definition.sources) <= sources or not set(parent.artifacts) <= raw:
+                raise HistoricalDataError("derived series must preserve all contributing source and artifact restrictions")
+
+    def save_series(self, series: NormalizedSeries) -> SeriesReference:
+        if not isinstance(series, NormalizedSeries):
+            raise HistoricalDataError("expected a normalized historical series")
+        self._verify_dependencies(series, {})
+        reference = series.reference
+        self._put(self._path("series", reference.content_id), series.to_json().encode("utf-8"))
+        return reference
+
+    def _load_series(self, reference, memo):
+        if not isinstance(reference, SeriesReference):
+            raise HistoricalDataError("expected an exact normalized series reference")
+        key = reference.content_id
+        if key not in memo:
+            series = self._record(self._path("series", key), NormalizedSeries, key)
+            self._verify_dependencies(series, memo)
+            memo[key] = series
+        result = memo[key]
+        if result.definition.revision != reference.revision:
+            raise HistoricalDataError("stored series revision differs from the requested revision")
+        return result
+
+    def load_series(self, reference: SeriesReference) -> NormalizedSeries:
+        return self._load_series(reference, {})
+
+    def _resolve_release(self, release, *, publish=False):
+        registry = {item.revision: item for item in release.sources}
+        memo = {}
+        selected = tuple(self._load_series(reference, memo) for reference in release.series)
+        for item in memo.values():
+            validate_sources(item, registry)
+        for source in release.sources:
+            if publish:
+                self.save_source(source)
+            if self.load_source(source.revision) != source:
+                raise HistoricalDataError("release source definition differs from the stored revision")
+        return LoadedDataset(release, selected, tuple(memo.values()))
+
+    def save_release(self, release: DatasetRelease) -> ReleaseReference:
+        if not isinstance(release, DatasetRelease):
+            raise HistoricalDataError("expected a dataset release")
+        self._resolve_release(release, publish=True)
+        reference = ReleaseReference(release.revision, release.content_id)
+        manifest = _Manifest(reference.content_id, release)
+        self._put(self._path("releases", _revision_key(reference.revision)), manifest.to_json().encode("utf-8"))
+        return reference
+
+    def load_release(self, revision: Revision, *, expected_content_id: str | None = None) -> LoadedDataset:
+        if expected_content_id is not None:
+            require_digest(expected_content_id)
+        manifest = self._record(self._path("releases", _revision_key(revision)), _Manifest)
+        if manifest.release.revision != revision:
+            raise HistoricalDataError("stored release revision differs from the requested revision")
+        if expected_content_id is not None and manifest.content_id_recorded != expected_content_id:
+            raise HistoricalDataError("stored release differs from the requested content ID")
+        return self._resolve_release(manifest.release)
+
+    def list_releases(self) -> tuple[ReleaseReference, ...]:
+        existing = []
+        for path in self._directory("releases").glob("*.json"):
+            require_digest(path.stem)
+            manifest = self._record(path, _Manifest)
+            revision = manifest.release.revision
+            if _revision_key(revision) != path.stem:
+                raise HistoricalDataError("stored release filename disagrees with its revision")
+            existing.append(ReleaseReference(revision, manifest.content_id_recorded))
+        return tuple(sorted(existing, key=lambda item: (item.revision.id, item.revision.version)))

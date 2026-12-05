@@ -150,8 +150,9 @@ can underrepresent extreme market events, and the theoretical growth factor
 stays strictly positive. Historical replay and stress scenarios provide
 complementary evidence.
 
-M04D1 will supply versioned historical datasets with documented total-return
-and price-index conventions, currency, calendar, licensing and quality.
+The [historical data library](HISTORICAL_DATA.md) defines immutable releases
+with measurement, currency, calendar, licensing and quality metadata.
+M04D1B will investigate and acquire selected free datasets for those contracts.
 M04D2 will use compatible contiguous historical windows for replay. M04D3
 will use the parameter contracts to record historical calibration and
 forward-looking assumptions, including alternative assumption sets.
