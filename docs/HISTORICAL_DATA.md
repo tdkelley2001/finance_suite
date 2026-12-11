@@ -5,6 +5,8 @@ Dataset releases and [stochastic parameters](STOCHASTIC_ECONOMICS.md) have
 independent revision cycles. A historical revision does not change a
 projection assumption. Economic path methodologies determine how evidence
 becomes executable, and financial drivers determine its financial effects.
+See [Historical acquisition](HISTORICAL_ACQUISITION.md) for the on-demand
+source adapters, refresh reports, and initial government releases.
 
 ## Sources, artifacts, and permissions
 
@@ -21,7 +23,7 @@ date describes publication or revision, and the observation period
 describes the underlying activity. API and programmatic download records
 require an acquisition timestamp and public retrieval locator.
 
-Permission policies independently record raw-byte retention, normalized and
+Permission policies independently record acquisition, raw-byte retention, normalized and
 derived observation retention, research, public computation, derived output
 display, raw observation display, and raw redistribution. Evidence can
 include terms URLs, license references, review dates, provenance, and
