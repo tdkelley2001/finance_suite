@@ -9,7 +9,9 @@ from moneylab import _codec
 from ._records import HistoricalDataError
 from .acquisition import iso_date
 from .bls import BlsAdapter
+from .damodaran import DamodaranAdapter
 from .fred import FredAdapter
+from .french import FRENCH_SOURCES
 from .government import FRED_SERIES
 from .refresh import RefreshState, Status, refresh
 from .storage import HistoricalStore, ReleaseReference
@@ -17,8 +19,10 @@ from .transport import HttpTransport
 from .treasury import TreasuryAdapter
 
 
+_INVESTMENT_ADAPTERS = {**FRENCH_SOURCES, "damodaran": DamodaranAdapter()}
 _COLLECTIONS = {
     "bls": BlsAdapter.collection_id, "treasury": TreasuryAdapter.collection_id, "fred": FredAdapter.collection_id,
+    **{key: adapter.collection_id for key, adapter in _INVESTMENT_ADAPTERS.items()},
 }
 
 
@@ -41,7 +45,8 @@ def _parser():
         command.add_argument("--root", type=Path, default=os.environ.get("MONEYLAB_HISTORICAL_DATA_ROOT", "historical-data"))
     selected = commands.choices["refresh"].add_mutually_exclusive_group(required=True)
     selected.add_argument("--all", action="store_true", help="refresh all configured source collections")
-    selected.add_argument("--source", choices=_COLLECTIONS)
+    selected.add_argument("--source", action="append", choices=_COLLECTIONS,
+                          help="source collection to refresh (repeat to select multiple)")
     commands.choices["current"].add_argument("--source", required=True, choices=_COLLECTIONS)
     commands.choices["refresh"].add_argument("--bls-start-year", type=int, default=1913)
     commands.choices["refresh"].add_argument("--bls-through", type=_month_argument, metavar="YYYY-MM")
@@ -71,8 +76,9 @@ def main(argv=None):
             "treasury": TreasuryAdapter(args.treasury_through),
             "fred": FredAdapter(os.environ.get("FRED_API_KEY"), native_ids=tuple(args.fred_series),
                                 policy_path=args.fred_policy),
+            **_INVESTMENT_ADAPTERS,
         }
-        chosen = tuple(adapters.values()) if args.all else (adapters[args.source],)
+        chosen = tuple(adapters.values()) if args.all else tuple(adapters[key] for key in dict.fromkeys(args.source))
         outcomes = refresh(store, chosen, HttpTransport())
         for report in outcomes:
             print(f"{report.collection_id}: {report.status.value}. {report.message}")
