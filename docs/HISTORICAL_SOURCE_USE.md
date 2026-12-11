@@ -57,6 +57,23 @@ for retrieval and release procedures.
   simulations or calibration. Investment return use first requires a
   separately reviewed construction methodology.
 
+### U.S. Treasury Daily Treasury Bill Rates
+
+- **Scope and review.** Reviewed December 11, 2026. The Treasury
+  archive and annual CSV endpoints publish secondary-market bill
+  quotations sourced from the New York Fed. The Treasury catalog
+  identifies the data as public and lists CC0 1.0.
+  [Treasury archive](https://home.treasury.gov/interest-rates-data-csv-archive/)
+  · [Government catalog](https://catalog.data.gov/dataset/daily-treasury-bill-rates-data)
+- **Current use.** Direct programmatic retrieval, raw and normalized
+  local retention and personal research are permitted for the reviewed
+  quotation files. Retain Treasury and New York Fed attribution.
+  Reconstructed strategies preserve these source restrictions, and
+  comparison with French RF inherits the French benchmark's separate
+  use evidence. Before wider release, review the intended use and all
+  evidence underlying derived outputs or calibrated values.
+  [Bill reconstruction and comparison](TREASURY_BILL_RECONSTRUCTION.md)
+
 ### Federal Reserve Board and FRED
 
 - **Scope and review.** Rechecked December 11, 2026. FRED hosts the
@@ -230,6 +247,7 @@ following items remain open for deployment assessment.
 | --- | --- | --- | --- | --- | --- |
 | BLS CPI-U | Unassessed in runtime policy | Public-domain source evidence | Unassessed for the proposed output | Public-domain source evidence for native observations | Verify retrieval-date citation, BLS statement and branding requirements, derived labeling, and absence of third-party material. |
 | Treasury daily par yields | Unassessed in runtime policy | CC0 1.0 evidence for the cataloged dataset | Unassessed for the proposed output | CC0 1.0 evidence for the cataloged dataset | Confirm exact dataset and any additional dependencies, identify the publisher, and assess reconstructed results separately. |
+| Treasury daily bill quotations | Unassessed in runtime policy | CC0 1.0 evidence for the cataloged dataset | Review output and benchmark lineage | CC0 1.0 evidence for published quotations | Attribute Treasury and the New York Fed. Review additional benchmark or fund rights before wider use. |
 | Board H.15 direct | Unassessed for an acquisition route | Public-domain evidence for unmarked Board content | Unassessed | Unassessed for the selected artifact and any third-party material | Review the direct source, native series and artifact inventory. Keep Board and retrieval attribution. |
 | Board staff fitted nominal curves | Unassessed for deployment | Board public-domain evidence for the published estimates | Review exact pricing and reconstruction lineage before planned distribution | Board public-domain evidence for the unmarked estimates | Credit the Board and paper, distinguish staff estimates from official releases, and review new inputs and intended outputs separately. |
 | FRED H.15 route | Blocked for the current retained-store workflow under standard API terms | Unresolved for a specifically authorized route and series | Unresolved, with storage, development and third-party restrictions under standard terms | Restricted under standard API terms | Verify an exception for the exact route, series, uses and attribution, or use an eligible original publisher route. |

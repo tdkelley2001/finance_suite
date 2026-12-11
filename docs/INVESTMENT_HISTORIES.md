@@ -306,9 +306,11 @@ require explicit treatment in any proposed return reconstruction.
 
 M04D1B2B2 published monthly hypothetical Treasury returns and compared
 complete calendar years of the ten-year par strategy with the retained
-Damodaran annual bond series. M04D1B2B3 still needs bill discount
-quotations and a separate cash return methodology. French RF remains
-complementary published evidence. [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
+Damodaran annual bond series. M04D1B2B3 published six separate bill
+accrual and held-to-maturity series and compared complete monthly
+returns with the retained French RF benchmark.
+[Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
+· [Treasury bill and cash returns](TREASURY_BILL_RECONSTRUCTION.md)
 
 M04D1B2C should assess SEC Form N-PORT and other permitted fund histories
 at the series and share-class level. Validate reported periods, return

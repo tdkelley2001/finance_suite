@@ -254,7 +254,7 @@ def _portfolio_rows(components):
             yield ReturnEvidence(month, equal_weight_return(tuple(row.value for row in rows)))
 
 
-def _coverage(series, rows):
+def strategy_coverage(series, rows):
     report = inspect_coverage(series)
     if report.gaps:
         raise HistoricalDataError("a reconstructed monthly series must represent unavailable periods explicitly")
@@ -311,7 +311,8 @@ def reconstruct(source, plan: ReconstructionPlan):
         component_refs = tuple(item.reference for item in components)
         rows = tuple(_portfolio_rows(components) if components else _individual_rows(strategy, calendar, curves))
         series = _build_series(strategy, rows, component_refs or parents, links, artifacts, calendar)
-        record = StrategyEvidence(strategy, strategy.methodology, series.reference, component_refs, _coverage(series, rows), rows)
+        record = StrategyEvidence(strategy, strategy.methodology, series.reference, component_refs,
+                                  strategy_coverage(series, rows), rows)
         normalized.append(series)
         evidence.append(record)
         if strategy.kind is StrategyKind.PAR:
