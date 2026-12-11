@@ -114,7 +114,7 @@ class BondPrice:
     methodology: Revision = BOND_PRICING
 
 
-def _present_values(bond, curve, shift, mode):
+def _valuation_cash_flows(bond, curve, mode):
     if not isinstance(bond, FixedRateBond) or not isinstance(curve, DatedCurve):
         raise FixedIncomeError("pricing requires a fixed-rate bond and dated curve")
     day = curve.as_of
@@ -122,20 +122,26 @@ def _present_values(bond, curve, shift, mode):
         raise FixedIncomeError("valuation requires matching currency and a date on or after issue")
     if mode not in (Evaluation.SUPPORTED, Evaluation.MATHEMATICAL) or not isinstance(mode, Evaluation):
         raise FixedIncomeError("bond valuation requires supported or mathematical evaluation")
-    if day >= bond.matures_on:
-        return ()
-    times = bond._payment_times(day)
-    if mode is Evaluation.SUPPORTED and curve.supported_tenors is not None:
-        if bond.original_years < 1:
-            raise FixedIncomeError("standalone short-term exposure is outside the fitted coupon-curve policy")
-        # A seasoned, originally eligible bond may approach payment below 1 year.
-        curve.maturity(times[bond.matures_on], Evaluation.BOND_CASH_FLOW)
     flow_mode = Evaluation.BOND_CASH_FLOW if mode is Evaluation.SUPPORTED else mode
+    if day >= bond.matures_on:
+        return flow_mode, ()
+    if mode is Evaluation.SUPPORTED and curve.supported_tenors is not None and bond.original_years < 1:
+        raise FixedIncomeError("standalone short-term exposure is outside the fitted coupon-curve policy")
+    times = bond._payment_times(day)
+    return flow_mode, tuple((times[cash.payment_on], cash) for cash in bond.cash_flows if cash.payment_on > day)
+
+
+def check_bond_eligibility(bond: FixedRateBond, curve: DatedCurve) -> None:
+    """Require empirical maturity support for every payment outstanding on the curve date."""
+    mode, flows = _valuation_cash_flows(bond, curve, Evaluation.SUPPORTED)
+    for time, _ in flows:
+        curve.maturity(time, mode)
+
+
+def _present_values(bond, curve, shift, mode):
+    flow_mode, flows = _valuation_cash_flows(bond, curve, mode)
     result = []
-    for cash in bond.cash_flows:
-        if cash.payment_on <= day:
-            continue
-        t = times[cash.payment_on]
+    for t, cash in flows:
         discount = (curve.discount_factor(t, mode=flow_mode) if not shift else
                     exponential(-(curve.zero_yield(t, mode=flow_mode) + shift) * t, "shifted discount factor"))
         result.append((t, cash.coupon * discount, cash.principal * discount))

@@ -7,6 +7,8 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 
+from moneylab.domain.values import Revision
+from moneylab.fixed_income.bonds import FixedRateBond, check_bond_eligibility
 from moneylab.fixed_income.curves import CurveModel, DatedCurve, FittedParameters, FixedIncomeError, number
 
 from ._records import HistoricalDataError, digest
@@ -18,6 +20,9 @@ from .provenance import DataUse, PermissionPolicy, ScopedRawArtifact, SourceDefi
 from .releases import LoadedDataset, assess_usage
 from .series import Frequency, Observation, PriceBasis, SeriesReference, Timing
 from .storage import HistoricalStore, ReleaseReference
+
+
+FED_CURVE_ASSEMBLY = Revision("fed-nominal-curve-assembly", "1")
 
 
 _CURVE_COLUMNS = PARAMETERS + ZERO_COLUMNS
@@ -137,15 +142,20 @@ class FedCurveHistory:
         if not support:
             raise CurveUnavailable(f"no published zero-yield tenor on {day}")
         identity = digest(f"{self._release.content_id}/{artifact.content_id}/{day}".encode("ascii"))
-        return HistoricalCurve(DatedCurve(day, parameters, support, evidence_id=identity), self._release,
-                               self._source, artifact, tuple(inputs), self._release_permissions, self._usage)
+        curve = DatedCurve(day, parameters, support, evidence_id=identity, assembly_methodology=FED_CURVE_ASSEMBLY)
+        return HistoricalCurve(curve, self._release, self._source, artifact, tuple(inputs), self._release_permissions,
+                               self._usage)
 
-    def select(self, cutoff: date, *, max_lag_days=7, required_maturities=()) -> CurveSelection:
+    def select(self, cutoff: date, *, max_lag_days=7, required_maturities=(),
+               bond: FixedRateBond | None = None) -> CurveSelection:
+        """Find a supported target exposure or a curve eligible for an original bond contract."""
         if type(cutoff) is not date or type(max_lag_days) is not int or max_lag_days < 0:
             raise HistoricalDataError("curve selection needs a calendar cutoff and nonnegative lag limit")
         target = tuple(number(value, "required maturity") for value in required_maturities)
         if any(t <= 0 for t in target):
             raise HistoricalDataError("required maturity must be positive")
+        if bond is not None and (not isinstance(bond, FixedRateBond) or target):
+            raise HistoricalDataError("select using either target maturities or one existing fixed-rate bond")
         latest = bisect_right(self._dates, cutoff)
         reason = "no observation within the configured freshness window"
         for index in range(latest - 1, -1, -1):
@@ -155,21 +165,25 @@ class FedCurveHistory:
                 break
             try:
                 result = self.on(day)
-                for maturity in target:
-                    result.curve.maturity(maturity)
+                if bond is not None:
+                    check_bond_eligibility(bond, result.curve)
+                else:
+                    for maturity in target:
+                        result.curve.maturity(maturity)
             except (CurveUnavailable, FixedIncomeError) as exc:
                 reason = str(exc)
             else:
                 return CurveSelection(cutoff, SelectionStatus.AVAILABLE, result, lag)
         return CurveSelection(cutoff, SelectionStatus.UNAVAILABLE, reason=reason)
 
-    def month_end(self, month: date, *, as_of: date, max_lag_days=7, required_maturities=()) -> CurveSelection:
+    def month_end(self, month: date, *, as_of: date, max_lag_days=7, required_maturities=(),
+                  bond: FixedRateBond | None = None) -> CurveSelection:
         if type(month) is not date or type(as_of) is not date:
             raise HistoricalDataError("month-end selection requires calendar dates")
         cutoff = date(month.year, month.month, monthrange(month.year, month.month)[1])
         if as_of <= cutoff:
             return CurveSelection(cutoff, SelectionStatus.INCOMPLETE_MONTH, reason="calendar month has not closed")
-        return self.select(cutoff, max_lag_days=max_lag_days, required_maturities=required_maturities)
+        return self.select(cutoff, max_lag_days=max_lag_days, required_maturities=required_maturities, bond=bond)
 
 
 def _fraction(percent: Decimal) -> Decimal:

@@ -7,12 +7,14 @@ from decimal import Decimal
 from io import StringIO
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from moneylab.domain.values import Revision
-from moneylab.fixed_income.curves import CurveModel, FixedIncomeError
+from moneylab.fixed_income.bonds import BOND_PRICING, FixedRateBond, construct_par_bond, price_bond
+from moneylab.fixed_income.curves import FITTED_CURVE_EVALUATION, CurveModel, FixedIncomeError
 from moneylab.historical._records import HistoricalDataError, digest
 from moneylab.historical.acquisition import AcquisitionError, AcquisitionSkipped
-from moneylab.historical.curve_history import CurveUnavailable, FedCurveHistory, SelectionStatus
+from moneylab.historical.curve_history import FED_CURVE_ASSEMBLY, CurveUnavailable, FedCurveHistory, SelectionStatus
 from moneylab.historical.fed_curve_contract import COLUMNS, FED_COLLECTION, series_key
 from moneylab.historical.fed_nominal import FedNominalAdapter, SOURCE, _CONVENTIONS
 from moneylab.historical.provenance import DataUse, PermissionStatus, UsagePermission
@@ -197,6 +199,40 @@ class AssembledCurveTests(unittest.TestCase):
         with self.assertRaisesRegex(CurveUnavailable, "required fitted coefficients"):
             history.on(date(1980, 1, 1))
 
+    def test_curve_evidence_and_analytical_methodologies_remain_distinct(self):
+        dataset = _dataset(_candidate())
+        day = date(1980, 1, 2)
+        original = FedCurveHistory(dataset).on(day)
+        self.assertEqual(original, FedCurveHistory(dataset).on(day))
+        self.assertEqual(original.curve.assembly_methodology, FED_CURVE_ASSEMBLY)
+        self.assertEqual(original.curve.evaluation_methodology, FITTED_CURVE_EVALUATION)
+        self.assertEqual(original.source.methodology, SOURCE.methodology)
+        expected_evidence = digest(f"{dataset.release.content_id}/{original.artifact.content_id}/{day}".encode("ascii"))
+        self.assertEqual(original.curve.evidence_id, expected_evidence)
+
+        revision = Revision(FED_CURVE_ASSEMBLY.id, "2")
+        with patch("moneylab.historical.curve_history.FED_CURVE_ASSEMBLY", revision):
+            reinterpreted = FedCurveHistory(dataset).on(day)
+        self.assertEqual(reinterpreted.curve.assembly_methodology, revision)
+        self.assertNotEqual(reinterpreted.curve, original.curve)
+        self.assertEqual(reinterpreted.curve.evidence_id, expected_evidence)
+        self.assertEqual(reinterpreted.release, original.release)
+        self.assertEqual(reinterpreted.artifact, original.artifact)
+        self.assertEqual(reinterpreted.inputs, original.inputs)
+
+        priced = construct_par_bond(original.curve, date(1981, 1, 2)).opening_price
+        self.assertEqual(priced.methodology, BOND_PRICING)
+        self.assertIs(priced.curve, original.curve)
+        self.assertEqual(priced.curve.evidence_id, expected_evidence)
+        self.assertEqual(priced.curve.assembly_methodology, FED_CURVE_ASSEMBLY)
+        self.assertEqual(priced.curve.evaluation_methodology, FITTED_CURVE_EVALUATION)
+        self.assertAlmostEqual(priced.dirty, 100, delta=1e-12)
+        self.assertEqual(original.release.content_id, dataset.release.content_id)
+        for item in original.inputs:
+            self.assertEqual(item.observation.source_on, day)
+            self.assertEqual(item.observation.artifact_content_id, original.artifact.content_id)
+            self.assertIn(item.reference, dataset.release.series)
+
     def test_incomplete_svensson_and_invalid_early_inactive_values_are_unusable(self):
         payload = _wire(changes=((BEGIN, {"TAU2": "5"}), (date(1980, 1, 2), {"TAU2": "NA"})))
         history = FedCurveHistory(_dataset(_candidate(payload)))
@@ -239,3 +275,76 @@ class AssembledCurveTests(unittest.TestCase):
                                 acquired_at="2020-06-03T00:00:00Z", as_of=date(2020, 6, 3))
         weekend = FedCurveHistory(_dataset(candidate)).month_end(may_start, as_of=date(2020, 6, 3))
         self.assertEqual((weekend.result.curve.as_of, weekend.lag_days), (date(2020, 5, 29), 2))
+
+    def test_one_year_opening_and_seasoned_month_end_closing(self):
+        close = date(1980, 1, 31)
+        as_of = date(1980, 2, 1)
+        candidate = ADAPTER.acquire(Transport(_wire(last=close)), acquired_at="1980-02-01T16:00:00Z", as_of=as_of)
+        history = FedCurveHistory(_dataset(candidate))
+        opening = history.month_end(BEGIN, as_of=as_of, required_maturities=(1,))
+        self.assertIs(opening.status, SelectionStatus.AVAILABLE)
+        self.assertEqual(opening.result.curve.as_of, date(1979, 12, 31))
+        par = construct_par_bond(opening.result.curve, date(1980, 12, 31))
+
+        closing = history.month_end(close, as_of=as_of, bond=par.bond)
+        self.assertIs(closing.status, SelectionStatus.AVAILABLE)
+        self.assertEqual((closing.result.curve.as_of, closing.lag_days), (close, 0))
+        price = price_bond(par.bond, closing.result.curve)
+        self.assertTrue(price.used_short_end_fit)
+        self.assertEqual(price.remaining_flows, 2)
+        self.assertAlmostEqual(price.remaining_years, .5 * (1 + 151/182))
+        standalone = history.select(close, required_maturities=(price.remaining_years,))
+        self.assertIs(standalone.status, SelectionStatus.UNAVAILABLE)
+        short = FixedRateBond("USD", 100, close, date(1980, 7, 31), 0)
+        unsupported = history.select(close, bond=short, max_lag_days=0)
+        self.assertIs(unsupported.status, SelectionStatus.UNAVAILABLE)
+        self.assertIn("standalone short-term exposure", unsupported.reason)
+        with self.assertRaisesRegex(FixedIncomeError, "standalone short-term exposure"):
+            price_bond(short, closing.result.curve)
+        with self.assertRaisesRegex(HistoricalDataError, "either target maturities"):
+            history.select(close, bond=par.bond, required_maturities=(1,))
+        self.assertIs(history.month_end(close, as_of=close, bond=par.bond).status, SelectionStatus.INCOMPLETE_MONTH)
+
+    def test_bond_selection_requires_each_payment_and_preserves_long_end_limits(self):
+        day = date(1980, 1, 2)
+        history = FedCurveHistory(_dataset(_candidate(_wire(changes=((day, {"SVENY02": "NA"}),)))))
+        curve = history.on(day).curve
+        self.assertEqual(curve.supported_tenors, (1, 3))
+        issue = date(1979, 1, 2)
+        maturity = date(1983, 1, 2)
+        principal = FixedRateBond("USD", 100, issue, maturity, 0)
+        coupon = FixedRateBond("USD", 100, issue, maturity, .05)
+        self.assertIs(history.select(day, max_lag_days=0, bond=principal).status, SelectionStatus.AVAILABLE)
+        unsupported = history.select(day, max_lag_days=0, bond=coupon)
+        self.assertIs(unsupported.status, SelectionStatus.UNAVAILABLE)
+        self.assertIn("maturity 1.5 years", unsupported.reason)
+        with self.assertRaisesRegex(FixedIncomeError, "maturity 1.5 years"):
+            price_bond(coupon, curve)
+
+        long_bond = FixedRateBond("USD", 100, issue, date(1984, 1, 2), 0)
+        long_result = history.select(day, max_lag_days=0, bond=long_bond)
+        self.assertIs(long_result.status, SelectionStatus.UNAVAILABLE)
+        self.assertIn("maturity 4 years", long_result.reason)
+        with self.assertRaisesRegex(FixedIncomeError, "maturity 4 years"):
+            price_bond(long_bond, curve)
+
+        supported = FedCurveHistory(_dataset(_candidate())).select(day, max_lag_days=0, bond=coupon)
+        self.assertIs(supported.status, SelectionStatus.AVAILABLE)
+        self.assertEqual(price_bond(coupon, supported.result.curve).remaining_flows, 6)
+
+    def test_bond_selection_recalculates_remaining_time_and_respects_cutoff(self):
+        earlier, later = date(1980, 1, 3), date(1980, 1, 4)
+        wire = _wire(changes=((earlier, {"SVENY02": "NA"}), (later, {"SVENY02": "NA"})))
+        history = FedCurveHistory(_dataset(_candidate(wire)))
+        bond = FixedRateBond("USD", 100, date(1979, 1, 3), date(1983, 1, 3), 0)
+        latest = history.select(later, max_lag_days=0, bond=bond)
+        self.assertIs(latest.status, SelectionStatus.UNAVAILABLE)
+        self.assertIn("maturity 2.", latest.reason)
+        selected = history.select(later, max_lag_days=1, bond=bond)
+        self.assertIs(selected.status, SelectionStatus.AVAILABLE)
+        self.assertEqual((selected.result.curve.as_of, selected.lag_days), (earlier, 1))
+        self.assertEqual(price_bond(bond, selected.result.curve).remaining_years, 3)
+        stale = history.select(date(1980, 1, 13), bond=bond)
+        self.assertIs(stale.status, SelectionStatus.UNAVAILABLE)
+        pre_anchor = history.select(date(1980, 1, 2), max_lag_days=1, bond=bond)
+        self.assertIs(pre_anchor.status, SelectionStatus.UNAVAILABLE)

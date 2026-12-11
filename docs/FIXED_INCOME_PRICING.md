@@ -72,6 +72,28 @@ loaded from the same manifest using `HistoricalStore.load_release` and its
 optional `series_ids` selection. Local artifacts and manifests require a
 separate permitted transfer or backup when using another checkout.
 
+### Evidence and methodology identities
+
+The dated curve's `evidence_id` identifies its exact release, scoped
+artifact and observation date. The enclosing `HistoricalCurve` also
+retains the source definition and each contributing series reference
+and observation. Reassembling the same evidence under a new methodology
+revision keeps the evidence ID.
+
+| Methodology | Revision | Responsibility |
+| --- | --- | --- |
+| Board source, `HistoricalCurve.source.methodology` | `federal-reserve-gurkaynak-sack-wright-nominal-curve` v1 | Describes the published fits and quotation conventions. |
+| MoneyLab assembly, `DatedCurve.assembly_methodology` | `fed-nominal-curve-assembly` v1 | Interprets parameter units and inactivity, selects the model regime, and assembles the dated maturity support from exact source evidence. |
+| MoneyLab evaluation, `DatedCurve.evaluation_methodology` | `fitted-nominal-curve-evaluation` v1 | Defines the fitted equations, numerical evaluation and tenor eligibility rules. |
+| MoneyLab valuation, `BondPrice.methodology` | `fixed-rate-discounted-cash-flows` v1 | Defines contractual cash-flow timing, discounting, price and accrual conventions. |
+
+Each price retains the dated curve, including its evidence ID and
+analytical revisions. Keep the opening and closing `HistoricalCurve`
+records with future reconstruction evidence so the underlying
+observations and artifact references remain available. The revisions
+are fields of the in-memory analytical curve. Existing serialized
+historical records and release identities use their original schemas.
+
 ### Acquired release
 
 The Board's direct CSV was retrieved on December 11, 2026 at
@@ -194,16 +216,37 @@ a Treasury bill quotation or an observed overnight rate. The
 `MATHEMATICAL` mode is explicit and can be used for separate analytical
 checks, including above the supported long end.
 
-`FedCurveHistory.month_end` selects the last usable observed curve at
-or before calendar month-end, up to seven calendar days earlier by
-default. This allows ordinary weekends and holidays while limiting stale
-selections. A caller can specify target maturities and a tighter window.
-An exact month-end post-payment valuation uses that observation date.
-A closed month requires an as-of date after its calendar end. A future
-observation is never used to fill a prior date. The as-of date bounds
-observation dates. The current CSV is a revised historical release and
-does not establish which vintage had already been published on each
-past day.
+`FedCurveHistory.select` selects the latest eligible observation up to
+the cutoff, within seven calendar days by default. `month_end` applies
+that rule to calendar month-end and requires an as-of date after the
+month closes. Both methods return the exact selected date on the curve
+and explicit unavailability if the search finds no eligible observation.
+
+- **Opening a target exposure.** Pass `required_maturities=(1,)` for a
+  one-year target. This checks standalone tenor support, which starts
+  at one year. Construct the bond on the selected observation date.
+  Par construction also checks its full payment schedule.
+- **Valuing an existing bond.** Pass `bond=original_bond`. Selection
+  uses the same schedule and maturity policy as pricing and recalculates
+  the times of every outstanding coupon and principal payment on each
+  candidate's own observation date. A payment on the observation date
+  is already paid. A seasoned one-year bond can close with less than
+  a year remaining when the short-end fit is supported on that date.
+  A gap at any required payment time or a payment beyond the supported
+  long end makes the candidate ineligible.
+
+A one-year par bond opened on October 31, 2023 and maturing on
+October 31, 2024 selects November 30, 2023 for its first closing
+valuation. It has 0.917582 years remaining, uses the labeled short-end
+fit for its remaining cash flows, and returns 0.616531% over that
+holding period.
+
+Supply target maturities or an existing bond in each call. Empirical
+selection uses published tenor support and the limited short-end policy
+described above. Mathematical extrapolation requires a separate analytical
+valuation. The cutoff bounds observation dates. The current CSV is a
+revised historical release and does not establish which vintage had
+already been published on each past day.
 
 ## Bond contract and valuation
 
@@ -392,13 +435,16 @@ verification.
 
 M04D1B2B2 still needs explicit strategy calendars, admissible
 target maturities by date, rolling exposure construction, monthly
-rebalancing and equal market-value weights. Use exact opening and
-closing curve references and explicit unavailable observations. Decide
-how to handle asynchronous publication, realized closing roll-down
-within the supported maturity grid and changing maturity-bucket
-eligibility. Validate reconstructed portfolios separately against
-eligible observed benchmarks and account for differences in holdings,
-curve methodology, costs and liquidity.
+rebalancing and equal market-value weights. For each new exposure,
+select the opening month-end with `required_maturities` and construct
+the contract on the selected date. At the closing month-end, pass that
+contract as `bond` and value it on the selected date before forming
+the next exposure. Preserve both exact dated curve references, the
+analytical revisions, and explicit unavailable observations. Decide how
+to handle asynchronous publication, differences in selected dates across
+holdings, and changing maturity-bucket eligibility. Validate reconstructed
+portfolios separately against eligible observed benchmarks and account
+for differences in holdings, curve methodology, costs and liquidity.
 
 M04D1B2B3 needs original bill discount quotations, their day-count
 conversion, maturity and roll rules, and independent cash-return

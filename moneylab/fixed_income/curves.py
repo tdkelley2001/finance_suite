@@ -1,12 +1,15 @@
 """Nominal fitted curves in fractional rates and maturity years."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from enum import Enum
 from math import ceil, exp, expm1, floor, fsum, isfinite, log1p
 
-from moneylab.domain.values import currency_code
+from moneylab.domain.values import Revision, currency_code
+
+
+FITTED_CURVE_EVALUATION = Revision("fitted-nominal-curve-evaluation", "1")
 
 
 class FixedIncomeError(ValueError):
@@ -130,10 +133,14 @@ class DatedCurve:
     supported_tenors: tuple[int, ...] | None = None
     currency: str = "USD"
     evidence_id: str | None = None
+    assembly_methodology: Revision | None = None
+    evaluation_methodology: Revision = field(default=FITTED_CURVE_EVALUATION, init=False)
 
     def __post_init__(self):
         if type(self.as_of) is not date or not isinstance(self.parameters, FittedParameters):
             raise FixedIncomeError("curve requires a calendar date and fitted parameters")
+        if self.assembly_methodology is not None and not isinstance(self.assembly_methodology, Revision):
+            raise FixedIncomeError("curve assembly methodology requires an explicit revision")
         currency_code(self.currency)
         if self.supported_tenors is not None and (
             type(self.supported_tenors) is not tuple
