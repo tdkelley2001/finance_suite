@@ -95,7 +95,12 @@ covers January 1 through February 1. Source date labels are separate from
 vintage dates and acquisition timestamps.
 
 Values are finite Decimals with up to 24 integer and 24 meaningful
-fractional places. Import preserves exact representable values, including
+fractional places. Fitted curve parameter observations have an explicit
+extended encoding with up to 48 meaningful fractional places. That
+encoding is scoped to source coefficients and decay parameters. The
+[fixed-income methodology](FIXED_INCOME_PRICING.md) describes their
+precision, source units, and the distinct fitted rate measurements.
+Import preserves exact representable values, including
 zero, and validates values by measurement. Simple price and total returns
 can reach −100%, and inflation changes require a positive growth factor.
 Indices used for ratio-based changes must be strictly positive. Counts are

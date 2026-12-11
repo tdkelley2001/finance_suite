@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from moneylab import _codec
-from moneylab.domain.values import Revision
+from moneylab.domain.values import Revision, distinct_ids
 
 from ._records import CanonicalRecord, HistoricalDataError, digest, require_digest, require_revision
 from .provenance import (
@@ -204,10 +204,16 @@ class HistoricalStore:
     def load_series(self, reference: SeriesReference) -> NormalizedSeries:
         return self._load_series(reference, {})
 
-    def _resolve_release(self, release, *, publish=False):
+    def _resolve_release(self, release, *, publish=False, series_ids=None):
         registry = {item.revision: item for item in release.sources}
         memo = {}
-        selected = tuple(self._load_series(reference, memo) for reference in release.series)
+        references = release.series
+        if series_ids is not None:
+            ids = set(distinct_ids(series_ids))
+            if not ids or not ids <= {reference.revision.id for reference in references}:
+                raise HistoricalDataError("selection requires series in the exact historical release")
+            references = tuple(reference for reference in references if reference.revision.id in ids)
+        selected = tuple(self._load_series(reference, memo) for reference in references)
         for item in memo.values():
             validate_sources(item, registry)
         for source in release.sources:
@@ -227,7 +233,7 @@ class HistoricalStore:
         self._put(self._path("releases", _revision_key(reference.revision)), manifest.to_json().encode("utf-8"))
         return reference
 
-    def load_release(self, revision: Revision, *, expected_content_id: str | None = None) -> LoadedDataset:
+    def load_release(self, revision: Revision, *, expected_content_id: str | None = None, series_ids=None) -> LoadedDataset:
         if expected_content_id is not None:
             require_digest(expected_content_id)
         manifest = self._record(self._path("releases", _revision_key(revision)), _Manifest)
@@ -235,7 +241,7 @@ class HistoricalStore:
             raise HistoricalDataError("stored release revision differs from the requested revision")
         if expected_content_id is not None and manifest.content_id_recorded != expected_content_id:
             raise HistoricalDataError("stored release differs from the requested content ID")
-        return self._resolve_release(manifest.release)
+        return self._resolve_release(manifest.release, series_ids=series_ids)
 
     def list_releases(self) -> tuple[ReleaseReference, ...]:
         existing = []

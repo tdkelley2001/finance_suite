@@ -17,7 +17,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class HttpTransport:
-    def __init__(self, *, timeout=20, max_bytes=8 * 1024 * 1024, max_retry_delay=15, opener=None, pause=sleep):
+    def __init__(self, *, timeout=20, max_bytes=None, max_retry_delay=15, opener=None, pause=sleep):
         self.timeout = timeout
         self.max_bytes = max_bytes
         self.max_retry_delay = max_retry_delay
@@ -37,6 +37,9 @@ class HttpTransport:
 
     def fetch(self, plan: RequestPlan) -> bytes:
         headers = {"User-Agent": "MoneyLab historical research"}
+        limit = self.max_bytes if self.max_bytes is not None else (plan.max_bytes or 8 * 1024 * 1024)
+        if plan.max_bytes is not None:
+            limit = min(limit, plan.max_bytes)
         if plan.body is not None:
             headers["Content-Type"] = "application/json"
         for attempt in range(plan.retries + 1):
@@ -47,10 +50,10 @@ class HttpTransport:
                     length = response.headers.get("Content-Length")
                     if length is not None and (not length.isdecimal() or len(length) > 12):
                         raise AcquisitionError(f"{plan.label} returned an invalid content length")
-                    if length is not None and int(length) > self.max_bytes:
+                    if length is not None and int(length) > limit:
                         raise AcquisitionError(f"{plan.label} exceeded the response size limit")
-                    data = response.read(self.max_bytes + 1)
-                    if len(data) > self.max_bytes:
+                    data = response.read(limit + 1)
+                    if len(data) > limit:
                         raise AcquisitionError(f"{plan.label} exceeded the response size limit")
                     if length is not None and int(length) != len(data):
                         raise AcquisitionError(f"{plan.label} returned an incomplete response")

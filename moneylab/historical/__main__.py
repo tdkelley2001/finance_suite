@@ -10,6 +10,7 @@ from ._records import HistoricalDataError
 from .acquisition import iso_date
 from .bls import BlsAdapter
 from .damodaran import DamodaranAdapter
+from .fed_nominal import FedNominalAdapter
 from .fred import FredAdapter
 from .french import FRENCH_SOURCES
 from .government import FRED_SERIES
@@ -22,6 +23,7 @@ from .treasury import TreasuryAdapter
 _INVESTMENT_ADAPTERS = {**FRENCH_SOURCES, "damodaran": DamodaranAdapter()}
 _COLLECTIONS = {
     "bls": BlsAdapter.collection_id, "treasury": TreasuryAdapter.collection_id, "fred": FredAdapter.collection_id,
+    FedNominalAdapter.collection_id: FedNominalAdapter.collection_id,
     **{key: adapter.collection_id for key, adapter in _INVESTMENT_ADAPTERS.items()},
 }
 
@@ -76,6 +78,7 @@ def main(argv=None):
             "treasury": TreasuryAdapter(args.treasury_through),
             "fred": FredAdapter(os.environ.get("FRED_API_KEY"), native_ids=tuple(args.fred_series),
                                 policy_path=args.fred_policy),
+            FedNominalAdapter.collection_id: FedNominalAdapter(),
             **_INVESTMENT_ADAPTERS,
         }
         chosen = tuple(adapters.values()) if args.all else tuple(adapters[key] for key in dict.fromkeys(args.source))

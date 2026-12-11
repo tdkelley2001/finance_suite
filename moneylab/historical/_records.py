@@ -65,7 +65,7 @@ def public_url(value: str | None) -> None:
 
 
 class CanonicalRecord:
-    __slots__ = ()
+    __slots__ = ("_content_id",)
 
     def to_json(self) -> str:
         return _codec.dumps(self)
@@ -81,4 +81,10 @@ class CanonicalRecord:
 
     @property
     def content_id(self) -> str:
-        return digest(self.to_json().encode("utf-8"))
+        # All canonical records are frozen. The private memo is outside their schema.
+        try:
+            return self._content_id
+        except AttributeError:
+            value = digest(self.to_json().encode("utf-8"))
+            object.__setattr__(self, "_content_id", value)
+            return value

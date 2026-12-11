@@ -23,6 +23,12 @@ class Measurement(str, Enum):
     CONSUMER_PRICE_INDEX = "consumer_price_index"
     INFLATION = "inflation"
     INTEREST_RATE = "interest_rate_or_yield"
+    FITTED_ZERO_YIELD = "fitted_continuous_zero_coupon_yield"
+    FITTED_PAR_YIELD = "fitted_coupon_equivalent_par_yield"
+    INSTANT_FORWARD_RATE = "fitted_continuous_instantaneous_forward_rate"
+    PAR_FORWARD_RATE = "fitted_coupon_equivalent_par_forward_rate"
+    CURVE_COEFFICIENT = "fitted_yield_curve_rate_coefficient"
+    CURVE_DECAY = "fitted_yield_curve_decay"
     MONETARY_AMOUNT = "monetary_amount"
     GENERAL_INDEX = "general_index"
     RATIO = "ratio"
@@ -101,13 +107,18 @@ _INVESTMENT = _UNLEVERED | _PREMIUMS | {Measurement.TOTAL_RETURN_INDEX, Measurem
 _CHANGES = _UNLEVERED | _PREMIUMS | {Measurement.INFLATION}
 _POSITIVE_LEVELS = {Measurement.TOTAL_RETURN_INDEX, Measurement.PRICE_INDEX, Measurement.CONSUMER_PRICE_INDEX}
 _PERCENT_UNITS = {Unit.FRACTION, Unit.PERCENT}
+_FITTED_RATES = {
+    Measurement.FITTED_ZERO_YIELD, Measurement.FITTED_PAR_YIELD, Measurement.INSTANT_FORWARD_RATE,
+    Measurement.PAR_FORWARD_RATE, Measurement.CURVE_COEFFICIENT,
+}
 _UNITS = {
-    **{item: _PERCENT_UNITS for item in _CHANGES | {Measurement.INTEREST_RATE}},
+    **{item: _PERCENT_UNITS for item in _CHANGES | _FITTED_RATES | {Measurement.INTEREST_RATE}},
     **{item: {Unit.INDEX_POINTS} for item in _POSITIVE_LEVELS | {Measurement.GENERAL_INDEX}},
     Measurement.RATIO: _PERCENT_UNITS | {Unit.PERCENTAGE_POINTS},
     Measurement.MONETARY_AMOUNT: {Unit.CURRENCY},
     Measurement.COUNT: {Unit.COUNT},
     Measurement.DURATION: {Unit.DAYS, Unit.MONTHS, Unit.YEARS},
+    Measurement.CURVE_DECAY: {Unit.YEARS},
 }
 
 
@@ -205,7 +216,7 @@ class Quality(str, Enum):
     REVISED = "revised"
 
 
-def require_historical_decimal(value: Decimal) -> None:
+def require_historical_decimal(value: Decimal, *, fractional_places=24) -> None:
     if not isinstance(value, Decimal) or not value.is_finite():
         raise HistoricalDataError("historical values must be finite Decimals")
     if not value:
@@ -215,8 +226,8 @@ def require_historical_decimal(value: Decimal) -> None:
         if digit:
             break
         exponent += 1
-    if value.adjusted() >= 24 or exponent < -24:
-        raise HistoricalDataError("historical values support 24 integer and 24 fractional places")
+    if value.adjusted() >= 24 or exponent < -fractional_places:
+        raise HistoricalDataError(f"historical values support 24 integer and {fractional_places} fractional places")
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,7 +249,7 @@ class Observation:
             if not isinstance(self.missing, MissingReason) or self.quality is not None:
                 raise HistoricalDataError("a missing observation requires an explicit reason and no value quality")
         else:
-            require_historical_decimal(self.value)
+            self._validate_decimal()
             if self.missing is not None or (self.quality is not None and not isinstance(self.quality, Quality)):
                 raise HistoricalDataError("recorded values cannot carry a missing reason")
         if self.source_on is not None:
@@ -250,6 +261,23 @@ class Observation:
         if self.artifact_content_id is not None:
             require_digest(self.artifact_content_id)
 
+    def _validate_decimal(self):
+        require_historical_decimal(self.value)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CurveParameterObservation(Observation):
+    """Preserve very small fitted coefficients with their exact source precision."""
+
+    precision_version: int = 1
+
+    def __post_init__(self):
+        if type(self.precision_version) is not int or self.precision_version != 1:
+            raise HistoricalDataError("unsupported curve parameter precision version")
+        Observation.__post_init__(self)
+
+    def _validate_decimal(self):
+        require_historical_decimal(self.value, fractional_places=48)
 
 class DateAnchor(str, Enum):
     START = "first_day"
@@ -329,6 +357,10 @@ def validate_observation(definition: SeriesDefinition, item: Observation) -> Non
         raise HistoricalDataError("observation period must match the declared frequency and boundaries")
     if definition.timing is Timing.POINT_IN_TIME and item.source_on is None:
         raise HistoricalDataError("point-in-time observations require their source date")
+    if isinstance(item, CurveParameterObservation) and definition.measurement not in {
+        Measurement.CURVE_COEFFICIENT, Measurement.CURVE_DECAY,
+    }:
+        raise HistoricalDataError("extended source precision is scoped to fitted curve parameters")
     value = item.value
     if value is None:
         return
@@ -348,7 +380,7 @@ def validate_observation(definition: SeriesDefinition, item: Observation) -> Non
 @dataclass(frozen=True, slots=True)
 class NormalizedSeries(CanonicalRecord):
     definition: SeriesDefinition
-    observations: tuple[Observation, ...]
+    observations: tuple[Observation | CurveParameterObservation, ...]
     normalization: Normalization
     artifacts: tuple[ScopedRawArtifact | RawArtifact, ...] = ()
     limitations: str = ""
