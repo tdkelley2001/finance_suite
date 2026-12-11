@@ -100,6 +100,13 @@ for retrieval and release procedures.
   The assessment covers the Board estimates and does not authorize access
   to the underlying quotes. [GSW paper, section 4](https://www.federalreserve.gov/pubs/feds/2006/200628/)
   · [Fixed-income methodology](FIXED_INCOME_PRICING.md)
+- **Reconstructed Treasury research.** The rolling return collection
+  retains exact Board source, native-series and artifact restrictions.
+  Its separate benchmark comparison uses the existing Damodaran
+  personal-research assessment. Review the exact derived lineage,
+  proposed distribution or public simulation, attribution and any
+  additional upstream rights before broader deployment.
+  [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
 
 ## Investment sources
 

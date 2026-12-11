@@ -28,6 +28,19 @@ class InterimCash(str, Enum):
     ZERO_INTEREST = "retain_at_zero_interest"
 
 
+def anchored_payment_date(issue: date, months: int) -> date:
+    """Advance from the original contract date using its regular payment anchor."""
+    if type(issue) is not date or type(months) is not int or months <= 0:
+        raise FixedIncomeError("payment anchor requires an issue date and positive months")
+    try:
+        first = month_boundary(issue, months)
+    except ValueError as exc:
+        raise FixedIncomeError("payment date exceeds the supported calendar") from exc
+    last_day = monthrange(first.year, first.month)[1]
+    anchor = last_day if issue.day == monthrange(issue.year, issue.month)[1] else min(issue.day, last_day)
+    return first.replace(day=anchor)
+
+
 @dataclass(frozen=True, slots=True)
 class CashFlow:
     payment_on: date
@@ -59,12 +72,8 @@ class FixedRateBond:
         step = 12 // int(self.frequency)
         if months < step or months % step:
             raise FixedIncomeError("maturity must be on the regular coupon calendar")
-        month_end = self.issued_on.day == monthrange(self.issued_on.year, self.issued_on.month)[1]
-        dates = [self.issued_on]
-        for offset in range(step, months + 1, step):
-            first = month_boundary(self.issued_on, offset)
-            last_day = monthrange(first.year, first.month)[1]
-            dates.append(first.replace(day=last_day if month_end else min(self.issued_on.day, last_day)))
+        dates = [self.issued_on, *(anchored_payment_date(self.issued_on, offset)
+                                   for offset in range(step, months + 1, step))]
         if dates[-1] != self.matures_on:
             raise FixedIncomeError("maturity must match the anchored coupon date")
         coupon = number(face * (rate / int(self.frequency)), "coupon payment")
@@ -148,15 +157,20 @@ def _present_values(bond, curve, shift, mode):
     return tuple(result)
 
 
-def price_bond(bond: FixedRateBond, curve: DatedCurve, *, mode=Evaluation.SUPPORTED, parallel_shift=0.) -> BondPrice:
-    """Ex-payment dirty price on the curve date, before fees and taxes."""
-    shift = number(parallel_shift, "parallel zero-rate shift")
-    values = _present_values(bond, curve, shift, mode)
+def _split_present_value(values):
     coupon = finite_sum((pv for _, pv, _ in values), "coupon present value")
     principal = finite_sum((pv for _, _, pv in values), "principal present value")
     dirty = finite_sum((coupon, principal), "dirty price")
     if values and dirty <= 0:
         raise FixedIncomeError("future cash flows lost their positive present value")
+    return coupon, principal, dirty
+
+
+def price_bond(bond: FixedRateBond, curve: DatedCurve, *, mode=Evaluation.SUPPORTED, parallel_shift=0.) -> BondPrice:
+    """Ex-payment dirty price on the curve date, before fees and taxes."""
+    shift = number(parallel_shift, "parallel zero-rate shift")
+    values = _present_values(bond, curve, shift, mode)
+    coupon, principal, dirty = _split_present_value(values)
     accrued = bond.accrued_interest(curve.as_of)
     short = curve.supported_tenors is not None and any(t < 1 for t, _, _ in values)
     return BondPrice(bond, curve, dirty, dirty - accrued, accrued, coupon, principal,
@@ -195,17 +209,29 @@ class CurveRisk:
     price_up: float
 
 
+def _pv_moments(rows, dirty):
+    if dirty <= 0:
+        raise FixedIncomeError("sensitivity requires positive dirty value")
+    duration = finite_sum((t * (c + p) for t, c, p in rows), "PV-weighted duration") / dirty
+    convexity = finite_sum((t * t * (c + p) for t, c, p in rows), "PV-weighted convexity") / dirty
+    return duration, convexity
+
+
+def curve_moments(bond: FixedRateBond, curve: DatedCurve, *, mode=Evaluation.SUPPORTED) -> tuple[float, float]:
+    """Return Fisher–Weil duration and parallel convexity without shock repricing."""
+    rows = _present_values(bond, curve, 0., mode)
+    _, _, dirty = _split_present_value(rows)
+    return _pv_moments(rows, dirty)
+
+
 def curve_risk(bond: FixedRateBond, curve: DatedCurve, *, shift=.0001, mode=Evaluation.SUPPORTED) -> CurveRisk:
     """Fisher–Weil moments and central dirty-price sensitivity to zero-rate shifts."""
     shock = number(shift, "sensitivity shift")
     if shock <= 0 or shock * shock == 0:
         raise FixedIncomeError("sensitivity shift must be positive and numerically usable")
     rows = _present_values(bond, curve, 0., mode)
-    dirty = price_bond(bond, curve, mode=mode).dirty
-    if dirty <= 0:
-        raise FixedIncomeError("sensitivity requires positive dirty value")
-    duration = finite_sum((t * (c + p) for t, c, p in rows), "PV-weighted duration") / dirty
-    convexity = finite_sum((t * t * (c + p) for t, c, p in rows), "PV-weighted convexity") / dirty
+    _, _, dirty = _split_present_value(rows)
+    duration, convexity = _pv_moments(rows, dirty)
     down = price_bond(bond, curve, mode=mode, parallel_shift=-shock).dirty
     up = price_bond(bond, curve, mode=mode, parallel_shift=shock).dirty
     if shock == .0001:

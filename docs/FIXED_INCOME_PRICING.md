@@ -420,8 +420,8 @@ Independent mathematical tests cover high-precision curve loadings,
 closed-form discounting and bond prices, cash-flow reconciliation, and
 shock sensitivities. Simple currency price checks use tolerances of
 `1e-12` at USD 100 face and `1e-10` at USD 1,000 face.
-Empirical validation of rolling strategies against compatible observed
-benchmarks belongs to M04D1B2B2.
+The subsequent Treasury reconstruction guide reports a comparison with
+the retained published annual benchmark. [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
 
 The change adds fixed-income methods and source coverage. Existing
 financial, portfolio, economic-path and stochastic methods were left
@@ -433,18 +433,10 @@ verification.
 
 ## Next milestones
 
-M04D1B2B2 still needs explicit strategy calendars, admissible
-target maturities by date, rolling exposure construction, monthly
-rebalancing and equal market-value weights. For each new exposure,
-select the opening month-end with `required_maturities` and construct
-the contract on the selected date. At the closing month-end, pass that
-contract as `bond` and value it on the selected date before forming
-the next exposure. Preserve both exact dated curve references, the
-analytical revisions, and explicit unavailable observations. Decide how
-to handle asynchronous publication, differences in selected dates across
-holdings, and changing maturity-bucket eligibility. Validate reconstructed
-portfolios separately against eligible observed benchmarks and account
-for differences in holdings, curve methodology, costs and liquidity.
+M04D1B2B2 uses the general fixed-income contracts with a shared
+source-level month-end calendar for every strategy. It tests each
+payment against the common observations and retains gaps when a holding
+is ineligible. [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
 
 M04D1B2B3 needs original bill discount quotations, their day-count
 conversion, maturity and roll rules, and independent cash-return
