@@ -85,6 +85,11 @@ cost treatment, and distributions. Unknown conventions remain unknown.
 Observation quality can record observed, estimated, derived, reconstructed,
 provisional or revised values when supported by source evidence.
 
+Treasury bill bank-discount quotations and coupon-equivalent yields
+have separate measurements. Bill research strategies derive monthly
+total returns from the exact daily quotation series and keep their
+analytical evidence in the same local store. [Treasury bill reconstruction](TREASURY_BILL_RECONSTRUCTION.md)
+
 Every observation has an inclusive start and exclusive end. Monthly,
 quarterly and annual intervals follow the calendar, and a daily observation
 spans one calendar day. Timing distinguishes changes covering the entire
