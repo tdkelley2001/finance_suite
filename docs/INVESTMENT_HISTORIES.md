@@ -87,12 +87,28 @@ The versioned `market-excess-plus-same-dataset-risk-free` transformation
 adds the exact fraction values of `Mkt-RF` and `RF` for the same period.
 For example, 2.40% and 0.30% produce a 0.027 market return. Both series
 must have matching period, frequency, denomination and return conventions
-and link to distinct native series in the same source revision. Both
-exact input references and their artifacts and usage restrictions are
-preserved. Missing or absent input produces a missing return. A resulting
-return below −100% is invalid. That floor applies to unlevered total
-returns and cash holding-period returns. Long-short and excess
-measurements retain their own semantics and may fall below that bound.
+and link to distinct native series in the same source revision. Each
+present observation must cite an exact publication artifact shared by
+both series, with a scoped inventory identifying both native inputs.
+Each overlapping period must cite the same artifact on both sides.
+Conflicting observation vintage dates, when both are declared, also
+block the calculation. A common source revision or a shared vintage
+date alone does not establish compatibility. The French inputs carry
+the exact ZIP artifact that supplied both columns.
+
+For synthetic or local inputs, register a common source artifact such
+as a CSV containing both native columns. Record both columns in its
+`ScopedRawArtifact` inventory and link each observation to that exact
+artifact. Apply the usual permission and retention rules. Both input
+references and all their contributing artifacts and restrictions are
+preserved in the output. Missing or absent input produces a missing
+return. A resulting return below −100% is invalid. That floor applies
+to unlevered total returns and cash holding-period returns. Long-short
+and excess measurements may fall below that bound.
+
+The same-publication check enforces the input requirement of the
+existing methodology revision. The exact arithmetic, missing-value
+behavior and record schemas are unchanged.
 
 French moved its U.S. series from CRSP FIZ to CIZ starting with the
 January 2025 data release. FIZ used month-to-month holding-period
@@ -135,7 +151,12 @@ release remains loadable offline.
 
 Adapters recheck the complete selected history and validate all required
 tables, columns, periods and gaps before publication. Previously accepted
-periods are protected against unexplained omission. The refresh report
+periods are protected against unexplained omission. Invalid archive
+offsets, malformed CSV or XML, and unsupported numeric values fail with
+source-specific diagnostics. The workbook validates numeric grammar and
+the canonical decimal bounds before accepting cached values. A malformed
+candidate leaves its current release in place while independent collections
+can refresh. The refresh report
 compares meaningful values, quality, source notes, methodology and
 applicable permissions. Equivalent packaging, transport fields and
 retrieval timestamps alone leave the accepted release current. Every

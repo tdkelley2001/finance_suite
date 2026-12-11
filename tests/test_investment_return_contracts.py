@@ -34,6 +34,17 @@ _APR = date(2001, 4, 1)
 _SOURCE = Revision("example-research-dataset", "1")
 
 
+def _publication(data=b"date,Market-RF,RF\n2001-01,.04,.01\n", *, vintage=None, risk_free_policy=None):
+    return ScopedRawArtifact.from_bytes(
+        data, source=_SOURCE, name="published-returns.csv", format=ArtifactFormat.CSV,
+        acquisition_method=AcquisitionMethod.LOCAL_FILE, retention=RawRetention.REFERENCE_ONLY, vintage_on=vintage,
+        source_series=(SourceSeries(_SOURCE, "Market-RF"), SourceSeries(_SOURCE, "RF", risk_free_policy)),
+    )
+
+
+_PUBLICATION = _publication()
+
+
 def _archive(*members, compression=ZIP_DEFLATED):
     output = BytesIO()
     with ZipFile(output, "w", compression=compression) as archive:
@@ -43,7 +54,7 @@ def _archive(*members, compression=ZIP_DEFLATED):
 
 
 def _series(measurement, rows, *, source=_SOURCE, frequency=Frequency.MONTHLY, unit=Unit.FRACTION, currency="USD",
-            artifacts=(), policy=None):
+            artifacts=None, policy=None):
     native, distributions = {
         Measurement.MARKET_EXCESS_RETURN: ("Market-RF", Distributions.INCLUDED),
         Measurement.RISK_FREE_RETURN: ("RF", Distributions.UNKNOWN),
@@ -56,9 +67,12 @@ def _series(measurement, rows, *, source=_SOURCE, frequency=Frequency.MONTHLY, u
         Timing.CALENDAR_PERIOD, (SourceSeries(source, native, policy),), currency,
         Adjustments(Seasonality.UNADJUSTED, PriceBasis.NOMINAL, distributions=distributions),
     )
+    if artifacts is None:
+        artifacts = (_PUBLICATION,) if native in {"Market-RF", "RF"} and source == _SOURCE else ()
+    artifact_id = artifacts[0].content_id if artifacts else None
     observations = tuple(
         Observation(native, period_containing(day, frequency), Decimal(value) if value is not None else None,
-                    MissingReason.SENTINEL if value is None else None)
+                    MissingReason.SENTINEL if value is None else None, artifact_content_id=artifact_id)
         for day, value in rows
     )
     return NormalizedSeries(definition, observations, Normalization(Revision("test-source-normalization", "1")), artifacts)
@@ -112,6 +126,17 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(AcquisitionError, "extraction limit"):
             read_zip_members(valid, label="fixture", max_total_bytes=4)
 
+    def test_rejects_inconsistent_directory_offset_before_opening_member(self):
+        archive = bytearray(_archive(("data.csv", b"contents")))
+        end_record = archive.index(b"PK\x05\x06")
+        offset = end_record + 16
+        # Changing only the directory offset makes zipfile infer a negative
+        # local file offset even though the directory itself remains readable.
+        central = int.from_bytes(archive[offset:offset + 4], "little")
+        archive[offset:offset + 4] = (central + 1).to_bytes(4, "little")
+        with self.assertRaisesRegex(AcquisitionError, "fixture contains an invalid archive member offset"):
+            read_zip_members(bytes(archive), label="fixture", expected_names=("data.csv",))
+
 
 class PublishedReturnTests(unittest.TestCase):
     def test_ordinary_analytical_imports_leave_acquisition_modules_unloaded(self):
@@ -131,12 +156,16 @@ for name in ('streamlit', 'supabase'):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_exact_consecutive_and_missing_observations(self):
+        publication = _publication(
+            b"date,Market-RF,RF\n2001-01,.024123456789012345678901,.003\n2001-02,-.04,.000001\n"
+            b"2001-03,,.001\n2001-04,,.001\n"
+        )
         excess = _series(Measurement.MARKET_EXCESS_RETURN, (
             (_JAN, ".024123456789012345678901"), (_FEB, "-.04"), (_MAR, None),
-        ))
+        ), artifacts=(publication,))
         rf = _series(Measurement.RISK_FREE_RETURN, (
             (_JAN, ".003"), (_FEB, ".000001"), (_MAR, ".001"), (_APR, ".001"),
-        ))
+        ), artifacts=(publication,))
         with localcontext() as context:
             context.prec = 3
             resumed = _market(excess, rf)
@@ -147,9 +176,49 @@ for name in ('streamlit', 'supabase'):
         self.assertIs(resumed.observations[3].missing, MissingReason.UNREPORTED)
         self.assertEqual(resumed.definition.construction, MARKET_TOTAL_RETURN)
         self.assertEqual(set(resumed.normalization.inputs), {excess.reference, rf.reference})
+        self.assertEqual(resumed.artifacts, (publication,))
         self.assertEqual(NormalizedSeries.from_json(resumed.to_json()), resumed)
-        missing_rf = _series(Measurement.RISK_FREE_RETURN, ((_JAN, None),))
-        self.assertIs(_market(excess, missing_rf).observations[0].missing, MissingReason.SENTINEL)
+        publication = _publication(b"date,Market-RF,RF\n2001-01,.04,\n")
+        available_excess = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),), artifacts=(publication,))
+        missing_rf = _series(Measurement.RISK_FREE_RETURN, ((_JAN, None),), artifacts=(publication,))
+        self.assertIs(_market(available_excess, missing_rf).observations[0].missing, MissingReason.SENTINEL)
+
+    def test_market_rejects_distinct_vintages_of_the_same_source_revision(self):
+        earlier = _publication(vintage=_FEB)
+        later = _publication(vintage=_MAR)
+        excess = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),), artifacts=(earlier,))
+        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),), artifacts=(later,))
+        self.assertEqual(earlier.source, later.source)
+        self.assertEqual(earlier.sha256, later.sha256)
+        with self.assertRaisesRegex(HistoricalDataError, "shared publication artifact evidence"):
+            _market(excess, cash)
+
+    def test_market_rejects_different_publications_even_with_a_shared_inventory(self):
+        first = _publication(vintage=_FEB)
+        different = _publication(b"date,Market-RF,RF\n2001-01,.05,.01\n", vintage=_FEB)
+        excess = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),), artifacts=(first, different))
+        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),), artifacts=(different, first))
+        self.assertEqual(excess.artifacts, cash.artifacts)
+        with self.assertRaisesRegex(HistoricalDataError, "conflicting publication evidence for 2001-01-01"):
+            _market(excess, cash)
+
+    def test_market_rejects_missing_publication_or_observation_links(self):
+        excess = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),))
+        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),))
+        uncited = replace(cash, observations=(replace(cash.observations[0], artifact_content_id=None),))
+        unscoped_cash = replace(cash, artifacts=(), observations=uncited.observations)
+        for invalid in (uncited, unscoped_cash):
+            with self.subTest(artifacts=invalid.artifacts), self.assertRaisesRegex(
+                HistoricalDataError, "shared publication artifact evidence",
+            ):
+                _market(excess, invalid)
+
+    def test_market_rejects_conflicting_reported_observation_vintages(self):
+        excess = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),))
+        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),))
+        with self.assertRaisesRegex(HistoricalDataError, "conflicting publication evidence"):
+            _market(replace(excess, observations=(replace(excess.observations[0], vintage_on=_FEB),)),
+                    replace(cash, observations=(replace(cash.observations[0], vintage_on=_MAR),)))
 
     def test_measurements_retain_separate_validation_bounds_and_timing(self):
         for measurement in (Measurement.MARKET_EXCESS_RETURN, Measurement.FACTOR_PREMIUM):
@@ -194,9 +263,11 @@ for name in ('streamlit', 'supabase'):
                 source_series=(SourceSeries(_SOURCE, native, policy),),
             )
 
-        market = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),), artifacts=(artifact("Market-RF"),))
-        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),), artifacts=(artifact("RF", restriction),),
-                       policy=restriction)
+        publication = _publication(risk_free_policy=restriction)
+        market = _series(Measurement.MARKET_EXCESS_RETURN, ((_JAN, ".04"),),
+                         artifacts=(publication, artifact("Market-RF")))
+        cash = _series(Measurement.RISK_FREE_RETURN, ((_JAN, ".01"),),
+                       artifacts=(publication, artifact("RF", restriction)), policy=restriction)
         derived = _market(market, cash)
         self.assertEqual(set(derived.artifacts), set(market.artifacts + cash.artifacts))
         self.assertEqual(set(derived.definition.sources), set(market.definition.sources + cash.definition.sources))

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import date
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from hashlib import sha256
 from io import BytesIO
 from tempfile import TemporaryDirectory
@@ -17,6 +17,8 @@ from moneylab.historical.refresh import RefreshState, Status, refresh
 from moneylab.historical.revisions import Change
 from moneylab.historical.series import Frequency, Measurement, MissingReason, PriceBasis, Quality, Timing, Unit
 from moneylab.historical.storage import HistoricalStore
+
+from test_french_acquisition import _US as FRENCH_US, _render as render_french, _zip as zip_french
 
 
 _STAMPS = ("2026-12-11T01:00:00Z", "2026-12-11T02:00:00Z", "2026-12-11T03:00:00Z")
@@ -191,6 +193,30 @@ class DamodaranWorkbookTests(unittest.TestCase):
         with self.assertRaisesRegex(AcquisitionError, "unsupported declarations"):
             self._acquire(parts)
 
+    def test_malformed_or_out_of_range_annual_cell_has_safe_source_diagnostic(self):
+        for raw, message in (
+            ("NaN-fixture-private-value", "not a numeric fraction"),
+            ("1e100", "not a numeric fraction"),
+            ("1e99", "exceeds supported precision or range"),
+            ("1e-99", "exceeds supported precision or range"),
+            ("-1.01", "return below"),
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(AcquisitionError, f"Damodaran .*: .*{message}") as error:
+                self._acquire(_parts(equity=raw))
+            self.assertNotIn(raw, str(error.exception))
+
+    def test_exact_bounded_decimal_conversion_ignores_ambient_context(self):
+        with localcontext(Context(prec=3, Emin=-2, Emax=2)):
+            candidate = self._acquire(_parts(equity="+7.125E-21"))
+        self.assertEqual(candidate.series[0].observations[0].value, Decimal("0.000000000000000000007125"))
+
+    def test_malformed_or_non_utf8_worksheet_has_controlled_failure(self):
+        for broken in ("<unclosed", b"\xff"):
+            with self.subTest(broken=broken), self.assertRaisesRegex(AcquisitionError, "malformed required XML part"):
+                parts = _parts()
+                parts[_HISTORY] = broken
+                self._acquire(parts)
+
     def test_acquisition_and_normalized_retention_checked_before_transport(self):
         adapter = DamodaranAdapter()
         for use in (DataUse.ACQUISITION, DataUse.RETAIN_NORMALIZED_OBSERVATIONS):
@@ -244,6 +270,29 @@ class DamodaranWorkbookTests(unittest.TestCase):
             self.assertIs(after.status, Status.FAILED)
             self.assertEqual(after.current, before.current)
 
+    def test_malformed_workbook_preserves_accepted_release_and_french_refresh_succeeds(self):
+        damodaran = DamodaranAdapter()
+        french = FRENCH_US
+        malformed = _zip(_parts(equity="1e99"))
+        valid = zip_french(french.member, render_french(french))
+
+        class RoutedTransport:
+            def fetch(self, request):
+                return {WORKBOOK_URL: malformed, french.url: valid}[request.locator]
+
+        with TemporaryDirectory() as directory:
+            store = HistoricalStore(directory)
+            accepted, = refresh(store, (damodaran,), _Transport(_zip()), acquired_at=_STAMPS[0], as_of=_AS_OF)
+            failed, updated = refresh(store, (damodaran, french), RoutedTransport(),
+                                      acquired_at=_STAMPS[1], as_of=_AS_OF)
+            self.assertIs(failed.status, Status.FAILED)
+            self.assertIn("Damodaran B, 1928", failed.message)
+            self.assertEqual(failed.current, accepted.current)
+            self.assertIs(updated.status, Status.UPDATED)
+            self.assertEqual(set(store.list_releases()), {accepted.current, updated.current})
+            state = RefreshState(store)
+            self.assertEqual(state.current(damodaran.collection_id).release.content_id, accepted.current.content_id)
+            self.assertEqual(state.current(french.collection_id).release.content_id, updated.current.content_id)
 
 if __name__ == "__main__":
     unittest.main()

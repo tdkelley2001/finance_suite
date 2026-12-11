@@ -24,11 +24,13 @@ def read_zip_members(
             remaining = max_total_bytes
             for member in members:
                 name = member.orig_filename
-                if (any(ch in name for ch in "\\:\x00") or any(ord(ch) < 32 for ch in name)
+                if (member.filename != name or any(ch in name for ch in "\\:\x00") or any(ord(ch) < 32 for ch in name)
                         or any(part in {"", ".", ".."} for part in name.split("/"))
                         or (member.create_system == 3 and stat.S_IFMT(member.external_attr >> 16)
                             not in {0, stat.S_IFREG})):
                     raise AcquisitionError(f"{label} contains an unsafe archive member")
+                if not 0 <= member.header_offset < len(data):
+                    raise AcquisitionError(f"{label} contains an invalid archive member offset")
                 key = unicodedata.normalize("NFC", name).casefold()
                 if key in distinct:
                     raise AcquisitionError(f"{label} contains duplicate or ambiguous archive members")
@@ -48,5 +50,5 @@ def read_zip_members(
                     raise AcquisitionError(f"{label} contains an incomplete archive member")
                 result[member.filename] = content
             return result
-    except (BadZipFile, EOFError, RuntimeError, UnicodeError, zlib.error):
+    except (BadZipFile, EOFError, NotImplementedError, UnicodeError, zlib.error):
         raise AcquisitionError(f"{label} contains a malformed ZIP archive or member") from None

@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 
 from moneylab.domain.values import Revision
 
-from ._records import digest
+from ._records import HistoricalDataError, digest
 from .acquisition import AcquisitionError, Candidate, RecheckedWindow, RequestPlan, capture_artifact, check_acquisition
 from .archives import read_zip_members
 from .provenance import (
@@ -17,7 +17,7 @@ from .provenance import (
 )
 from .series import (
     Adjustments, Distributions, Frequency, Measurement, MissingReason, Normalization, NormalizedSeries, Observation,
-    PriceBasis, Quality, Seasonality, SeriesDefinition, Timing, Unit, period_containing,
+    PriceBasis, Quality, Seasonality, SeriesDefinition, Timing, Unit, period_containing, require_historical_decimal,
 )
 
 
@@ -186,7 +186,14 @@ def _numeric(cell, shared):
         return None, MissingReason.UNAVAILABLE
     if cell.get("t", "n") != "n" or len(raw) > 48 or _NUMBER.fullmatch(raw) is None:
         raise AcquisitionError("workbook annual value is not a numeric fraction")
-    return Decimal(raw), None
+    # This grammar supplies Decimal with a finite ASCII coefficient and an
+    # optional exponent with at most two digits. Historical bounds are tighter.
+    value = Decimal(raw)
+    try:
+        require_historical_decimal(value)
+    except HistoricalDataError as exc:
+        raise AcquisitionError(f"workbook annual value exceeds supported precision or range: {exc}") from None
+    return value, None
 
 
 def _annual_table(rows, shared, as_of):
@@ -214,7 +221,13 @@ def _annual_table(rows, shared, as_of):
             if (re.fullmatch(r"[0-9]{4}", year) is None or int(year) != _FIRST_YEAR + len(data)
                     or cells["A"].get("t", "n") != "n"):
                 raise AcquisitionError("workbook annual years are invalid, duplicated or noncontiguous")
-            data[int(year)] = tuple(_numeric(cells.get(item.letter), shared) for item in _COLUMNS)
+            values = []
+            for item in _COLUMNS:
+                try:
+                    values.append(_numeric(cells.get(item.letter), shared))
+                except AcquisitionError as exc:
+                    raise AcquisitionError(f"Damodaran {item.letter}, {year}: {exc}") from None
+            data[int(year)] = tuple(values)
     oldest_acceptable_last = as_of.year - (2 if as_of.month == 1 else 1)
     if not data or not oldest_acceptable_last <= next(reversed(data)) < as_of.year:
         raise AcquisitionError("workbook annual history is incomplete or beyond the last closed calendar year")
@@ -326,10 +339,13 @@ class DamodaranAdapter:
                     key, period_containing(day, Frequency.ANNUAL), value, missing, quality,
                     artifact_content_id=payload.artifact.content_id,
                 ))
-            series.append(NormalizedSeries(
-                definition, tuple(observations), Normalization(self.revision), (payload.artifact,),
-                f"Publisher's workbook note ({column.annotation_label}): {notes[column.annotation_label]}",
-            ))
+            try:
+                series.append(NormalizedSeries(
+                    definition, tuple(observations), Normalization(self.revision), (payload.artifact,),
+                    f"Publisher's workbook note ({column.annotation_label}): {notes[column.annotation_label]}",
+                ))
+            except HistoricalDataError as exc:
+                raise AcquisitionError(f"Damodaran annual column {column.letter}: {exc}") from None
             windows.append(RecheckedWindow(key, date(_FIRST_YEAR, 1, 1), date(next(reversed(rows)), 1, 1)))
         return Candidate((source,), tuple(series), (payload,), tuple(windows),
                          tuple((item.definition.revision.id, Unit.FRACTION) for item in series))

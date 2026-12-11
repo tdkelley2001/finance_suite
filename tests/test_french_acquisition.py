@@ -140,7 +140,8 @@ class FrenchParsingTests(unittest.TestCase):
             (member.replace(first, first + first, 1), "duplicate period"),
             (member.replace(first, b"", 1), "gap or truncated coverage"),
             (member.replace(first, b"192613,2.40,-130.05,1.23,0.30\r\n", 1), "invalid source period"),
-            (member.replace(first, b"192607,NaN,-130.05,1.23,0.30\r\n", 1), "invalid decimal"),
+            (member.replace(first, b"192607,NaN,-130.05,1.23,0.30\r\n", 1),
+             "French monthly-factors 1926-07-01:.*invalid decimal"),
             (member.split(b"Annual Factors", 1)[0], "expected annual-factors section"),
             (member + b"Unexpected Table\r\n", "unexpected trailing tables"),
             (member.replace(b"192712 CRSP", b"192801 CRSP"), "gap or truncated coverage"),
@@ -148,6 +149,15 @@ class FrenchParsingTests(unittest.TestCase):
         for bad, pattern in cases:
             with self.subTest(pattern=pattern), self.assertRaisesRegex(AcquisitionError, pattern):
                 self.acquire(bad)
+
+    def test_normalized_decimal_limits_and_market_bounds_report_source_context(self):
+        for raw, error in (
+            ("123456789012345678901234567", "French monthly-factors/Mkt-RF:.*fractional places"),
+            ("-105", "French market total return:.*return below"),
+        ):
+            member = _render(_US, overrides={("monthly-factors", date(1926, 7, 1)): {"Mkt-RF": raw}})
+            with self.subTest(raw=raw), self.assertRaisesRegex(AcquisitionError, error):
+                self.acquire(member)
 
     def test_archive_member_identity_distinguishes_developed_ex_us(self):
         adapter = FRENCH_SOURCES["french-developed-ex-us"]

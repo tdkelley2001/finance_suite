@@ -10,7 +10,7 @@ import re
 from moneylab._calendar import month_boundary
 from moneylab.domain.values import Revision
 
-from ._records import digest
+from ._records import HistoricalDataError, digest
 from .acquisition import (
     AcquisitionError, Candidate, RecheckedWindow, RequestPlan, capture_artifact, check_acquisition, numeric_value,
 )
@@ -137,7 +137,10 @@ def _table_rows(rows, index, table, vintage):
             raise AcquisitionError(f"French {table.id} table contains a duplicate period")
         if len(row) != len(columns):
             raise AcquisitionError(f"French {table.id} row has an unexpected column count")
-        values[day] = tuple(numeric_value(row[position]) for position in positions)
+        try:
+            values[day] = tuple(numeric_value(row[position]) for position in positions)
+        except AcquisitionError as exc:
+            raise AcquisitionError(f"French {table.id} {day}: {exc}") from None
         index += 1
 
     if table.frequency is Frequency.MONTHLY:
@@ -247,25 +250,32 @@ class FrenchAdapter:
         series = []
         for index, (column, link) in enumerate(zip(month_table.columns, selected)):
             definition = self._series_definition(column, link)
-            observations = tuple(
-                Observation(
-                    definition.revision.id, period_containing(day, Frequency.MONTHLY),
-                    *_fraction(values[index]),
-                    artifact_content_id=artifact_id,
+            try:
+                observations = tuple(
+                    Observation(
+                        definition.revision.id, period_containing(day, Frequency.MONTHLY),
+                        *_fraction(values[index]),
+                        artifact_content_id=artifact_id,
+                    )
+                    for day, values in rows
                 )
-                for day, values in rows
-            )
+                normalized = NormalizedSeries(definition, observations, Normalization(_NORMALIZATION),
+                                              (payload.artifact,), limitations=annotations)
+            except HistoricalDataError as exc:
+                raise AcquisitionError(f"French {month_table.id}/{column}: {exc}") from None
             if all(item.value is None for item in observations):
                 raise AcquisitionError(f"French {column} series has no usable observations")
-            series.append(NormalizedSeries(definition, observations, Normalization(_NORMALIZATION),
-                                           (payload.artifact,), limitations=annotations))
+            series.append(normalized)
         units = tuple((item.definition.revision.id, Unit.PERCENT) for item in series)
         if self.factors:
-            series.append(derive_market_total_return(
-                series[0], series[-1], Revision(f"{self.collection_id}-market-total-return", "1"),
-                name=f"{self.source.name} market total return",
-                meaning="Nominal value-weighted regional market holding-period return including distributions.",
-            ))
+            try:
+                series.append(derive_market_total_return(
+                    series[0], series[-1], Revision(f"{self.collection_id}-market-total-return", "1"),
+                    name=f"{self.source.name} market total return",
+                    meaning="Nominal value-weighted regional market holding-period return including distributions.",
+                ))
+            except HistoricalDataError as exc:
+                raise AcquisitionError(f"French market total return: {exc}") from None
         windows = tuple(RecheckedWindow(item.definition.revision.id, month_table.start_on, vintage) for item in series)
         return Candidate(self.sources, tuple(series), (payload,), windows, units)
 
