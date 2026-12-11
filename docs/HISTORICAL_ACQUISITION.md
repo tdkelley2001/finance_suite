@@ -13,6 +13,9 @@ The [source-use readiness register](HISTORICAL_SOURCE_USE.md) records
 current eligibility and outstanding rights review across historical sources.
 See [published investment returns](INVESTMENT_HISTORIES.md) for the investment
 collection names, commands and published return methodology.
+The [fixed-income methodology](FIXED_INCOME_PRICING.md) covers the direct
+Federal Reserve Board fitted nominal curve collection and historical
+bond valuation.
 
 ## Run a refresh
 

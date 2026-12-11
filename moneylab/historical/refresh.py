@@ -184,7 +184,7 @@ def _coverage(candidate, accepted_references):
                             if parent.revision.id in units}
             source_unit = "derived_from_" + "_and_".join(sorted(parent_units)) if parent_units else "derived"
         permissions = tuple(UseResult(use, assess_usage(
-            (series,), candidate.sources, use, lineage=candidate.series,
+            (series,), candidate.sources, use, lineage=candidate.series if series.normalization.inputs else (),
         ).status) for use in DataUse)
         yield AcquiredSeries(
             accepted_references[key], tuple(item.source_series_id for item in definition.sources),

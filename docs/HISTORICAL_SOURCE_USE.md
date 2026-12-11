@@ -83,6 +83,24 @@ for retrieval and release procedures.
   no acquired Board or FRED release in this assessment. [FRED terms](https://fred.stlouisfed.org/legal/)
   · [FRED configuration](HISTORICAL_ACQUISITION.md#fred-configuration)
 
+### Federal Reserve Board staff fitted nominal yield curves
+
+- **Scope and review.** Reviewed December 11, 2026. The original Board
+  website provides a staff research estimate with six parameters and
+  fitted nominal rates. The Board's copyright statement places its
+  unmarked website information in the public domain and asks users to
+  credit the Board. The model page identifies the CSV as Board staff
+  research subject to revision or delay. [Board nominal curves](https://www.federalreserve.gov/data/nominal-yield-curve.htm)
+  · [Board copyright notice](https://www.federalreserve.gov/disclaimer.htm)
+- **Current use.** The direct Board route supports attributed on-demand
+  acquisition and local retention of this source CSV and its normalized
+  estimates for private research. Curve-based valuation can use the
+  resulting evidence under the documented maturity rules. The paper
+  identifies CRSP and a New York Fed quote database as upstream inputs.
+  The assessment covers the Board estimates and does not authorize access
+  to the underlying quotes. [GSW paper, section 4](https://www.federalreserve.gov/pubs/feds/2006/200628/)
+  · [Fixed-income methodology](FIXED_INCOME_PRICING.md)
+
 ## Investment sources
 
 ### Kenneth French Data Library
@@ -206,6 +224,7 @@ following items remain open for deployment assessment.
 | BLS CPI-U | Unassessed in runtime policy | Public-domain source evidence | Unassessed for the proposed output | Public-domain source evidence for native observations | Verify retrieval-date citation, BLS statement and branding requirements, derived labeling, and absence of third-party material. |
 | Treasury daily par yields | Unassessed in runtime policy | CC0 1.0 evidence for the cataloged dataset | Unassessed for the proposed output | CC0 1.0 evidence for the cataloged dataset | Confirm exact dataset and any additional dependencies, identify the publisher, and assess reconstructed results separately. |
 | Board H.15 direct | Unassessed for an acquisition route | Public-domain evidence for unmarked Board content | Unassessed | Unassessed for the selected artifact and any third-party material | Review the direct source, native series and artifact inventory. Keep Board and retrieval attribution. |
+| Board staff fitted nominal curves | Unassessed for deployment | Board public-domain evidence for the published estimates | Review exact pricing and reconstruction lineage before planned distribution | Board public-domain evidence for the unmarked estimates | Credit the Board and paper, distinguish staff estimates from official releases, and review new inputs and intended outputs separately. |
 | FRED H.15 route | Blocked for the current retained-store workflow under standard API terms | Unresolved for a specifically authorized route and series | Unresolved, with storage, development and third-party restrictions under standard terms | Restricted under standard API terms | Verify an exception for the exact route, series, uses and attribution, or use an eligible original publisher route. |
 | French research archives | Unresolved | Dartmouth website policy restricts commercial use | Unresolved, including distributed research data or calibrated parameters | Display unresolved. Redistribution restricted by Dartmouth website policy. | Review the exact distribution format and Dartmouth and applicable upstream rights. Retain Fama and French attribution. |
 | Damodaran annual workbook | Unresolved | Site terms bar resale. Other commercial applications are unresolved. | Unresolved, including upstream coverage of derived distribution | Redistribution scope unresolved. Resale prohibited. | Verify original providers for selected columns, proposed disclosures and outputs, and attribution. |

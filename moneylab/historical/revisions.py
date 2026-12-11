@@ -147,7 +147,7 @@ def _observation_change(before, after, compatible, old_evidence, new_evidence):
     elif previous.value != candidate.value:
         category = Change.REVISED
         if compatible:
-            with localcontext(Context(prec=50)):
+            with localcontext(Context(prec=74)):
                 difference = candidate.value - previous.value
     elif previous != candidate or old_evidence != new_evidence:
         category = Change.METADATA

@@ -4,6 +4,7 @@ from dataclasses import fields, is_dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from functools import cache
 import json
 from types import UnionType
 from typing import get_args, get_origin, get_type_hints
@@ -39,6 +40,11 @@ def _unique_object(pairs):
     return result
 
 
+@cache
+def _record_types(target):
+    return get_type_hints(target)
+
+
 def _decode(value, target):
     origin = get_origin(target)
     if origin is UnionType:
@@ -54,7 +60,7 @@ def _decode(value, target):
         item_type, _ = get_args(target)
         return tuple(_decode(item, item_type) for item in value)
     if is_dataclass(target):
-        types = get_type_hints(target)
+        types = _record_types(target)
         if not isinstance(value, dict) or value.keys() != types.keys():
             raise ValueError(f"unexpected fields for {target.__name__}")
         return target(**{name: _decode(value[name], kind) for name, kind in types.items()})

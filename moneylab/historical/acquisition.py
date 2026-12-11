@@ -33,11 +33,14 @@ class RequestPlan:
     url: str = field(repr=False)
     body: bytes | None = field(default=None, repr=False)
     retries: int = 2
+    max_bytes: int | None = None
 
     def __post_init__(self):
         public_url(self.locator)
         if type(self.retries) is not int or not 0 <= self.retries <= 5:
             raise AcquisitionError("request retry budget must be between zero and five")
+        if self.max_bytes is not None and (type(self.max_bytes) is not int or not 1 <= self.max_bytes <= 32 * 1024 * 1024):
+            raise AcquisitionError("request response limit must be positive and at most 32 MiB")
 
 
 class Transport(Protocol):
