@@ -10,6 +10,7 @@ from ._records import HistoricalDataError
 from .acquisition import iso_date
 from .bls import BlsAdapter
 from .fred import FredAdapter
+from .government import FRED_SERIES
 from .refresh import RefreshState, Status, refresh
 from .storage import HistoricalStore, ReleaseReference
 from .transport import HttpTransport
@@ -46,6 +47,10 @@ def _parser():
     commands.choices["refresh"].add_argument("--bls-through", type=_month_argument, metavar="YYYY-MM")
     commands.choices["refresh"].add_argument("--treasury-through", type=_date_argument, metavar="YYYY-MM-DD")
     commands.choices["refresh"].add_argument("--fred-policy", type=Path, default=os.environ.get("MONEYLAB_FRED_POLICY"))
+    commands.choices["refresh"].add_argument(
+        "--fred-series", action="append", default=[], choices=tuple(native for native, _ in FRED_SERIES),
+        help="FRED native series to acquire (repeat for each explicitly authorized series)",
+    )
     return parser
 
 
@@ -64,7 +69,8 @@ def main(argv=None):
         adapters = {
             "bls": BlsAdapter(os.environ.get("BLS_API_KEY"), args.bls_start_year, args.bls_through),
             "treasury": TreasuryAdapter(args.treasury_through),
-            "fred": FredAdapter(os.environ.get("FRED_API_KEY"), policy_path=args.fred_policy),
+            "fred": FredAdapter(os.environ.get("FRED_API_KEY"), native_ids=tuple(args.fred_series),
+                                policy_path=args.fred_policy),
         }
         chosen = tuple(adapters.values()) if args.all else (adapters[args.source],)
         outcomes = refresh(store, chosen, HttpTransport())

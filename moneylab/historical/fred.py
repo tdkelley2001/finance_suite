@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import date
+import json
 from pathlib import Path
 import re
 from urllib.parse import urlencode
@@ -24,6 +25,44 @@ _API = "https://api.stlouisfed.org/fred/"
 _SERIES = dict(FRED_SERIES)
 _MAX_PAGES = 100
 _PAGE_SIZE = 10_000
+_RATE_NORMALIZATION = Revision("fred-observations-adapter", "1")
+_SOURCE = SourceDefinition(
+    Revision("fred-government-rates", "2"), "Federal Reserve Board via FRED",
+    "Selected government rate publications", (AcquisitionMethod.PUBLIC_API,),
+    official_url=BOARD_H15, documentation_url="https://fred.stlouisfed.org/docs/api/fred/",
+    methodology=Revision("federal-reserve-board-h15-selected-rates", "1"),
+    notes="Board of Governors H.15 series distributed by Federal Reserve Bank of St. Louis.",
+)
+
+
+def _read_policies(path, key):
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise AcquisitionError("FRED authorization file could not be read") from None
+    scoped = json_object(data, "FRED authorization file", secret=key)
+    if not scoped or not scoped.keys() <= _SERIES.keys():
+        raise AcquisitionError("FRED authorization must map supported native series IDs to permission policies")
+    try:
+        return {native: PermissionPolicy.from_json(json.dumps(policy)) for native, policy in scoped.items()}
+    except ValueError:
+        raise AcquisitionError("FRED native-series permission policy is invalid") from None
+
+
+def _authorized_links(selected, policies, key, as_of):
+    if any(key in policy.to_json() for policy in policies.values()):
+        raise AcquisitionError("FRED permission evidence contains a credential")
+    links = []
+    for native in selected:
+        policy = policies.get(native)
+        if policy is None:
+            raise AcquisitionSkipped(f"FRED {native} requires a native-series authorization policy")
+        if (policy.terms_url != FRED_TERMS or not policy.license_reference or policy.reviewed_on is None
+                or policy.reviewed_on > as_of or policy.reviewer is None):
+            raise AcquisitionSkipped(f"FRED {native} policy must document applicable authorization, official terms and review")
+        links.append(SourceSeries(_SOURCE.revision, native, policy))
+    check_acquisition(_SOURCE, links, normalize=True)
+    return links
 
 
 def _request(transport, path, native, key, **options):
@@ -76,48 +115,36 @@ def _page(response, native, first, last, as_of, offset, size, previous_count):
 @dataclass(frozen=True, slots=True)
 class FredAdapter:
     key: str | None = field(default=None, repr=False)
-    policy: PermissionPolicy | None = None
-    native_ids: tuple[str, ...] = tuple(_SERIES)
+    policies: tuple[tuple[str, PermissionPolicy], ...] = field(default=(), repr=False)
+    native_ids: tuple[str, ...] = ()
     page_size: int = _PAGE_SIZE
     policy_path: Path | None = None
-    collection_id = "fred-government-rates"
-    revision = Revision("fred-observations-adapter", "1")
+    collection_id = _SOURCE.revision.id
+    revision = Revision("fred-observations-adapter", "2")
+    sources = (_SOURCE,)
 
     def acquire(self, transport, *, acquired_at, as_of):
-        if not self.key or (self.policy is None and self.policy_path is None):
-            raise AcquisitionSkipped("FRED requires FRED_API_KEY and applicable, separately reviewed source-use permission")
+        if not self.key or not self.native_ids or (not self.policies and self.policy_path is None):
+            raise AcquisitionSkipped("FRED requires FRED_API_KEY, explicit series selection and native-series authorization")
         if not re.fullmatch(r"[a-z0-9]{32}", self.key):
             raise AcquisitionError("FRED_API_KEY must be a 32-character lowercase alphanumeric key")
-        policy = self.policy
-        if policy is None:
-            try:
-                policy = PermissionPolicy.from_json(self.policy_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raise AcquisitionError("FRED permission policy is unreadable or invalid") from None
-        if self.key in policy.to_json():
-            raise AcquisitionError("FRED permission evidence contains a credential")
-        if (policy.terms_url != FRED_TERMS or not policy.license_reference or policy.reviewed_on is None
-                or policy.reviewed_on > as_of or policy.reviewer is None):
-            raise AcquisitionSkipped("FRED custom policy must document applicable authorization, official terms and review")
-        if (not self.native_ids or len(self.native_ids) != len(set(self.native_ids))
+        if (len(self.native_ids) != len(set(self.native_ids))
                 or not set(self.native_ids) <= _SERIES.keys() or type(self.page_size) is not int
                 or not 1 <= self.page_size <= _PAGE_SIZE):
             raise AcquisitionError("FRED acquisition requires a valid reviewed series selection and page size")
-        source = SourceDefinition(
-            Revision(self.collection_id, policy.content_id), "Federal Reserve Board via FRED",
-            "Selected government rate publications", (AcquisitionMethod.PUBLIC_API,), permissions=policy,
-            official_url=BOARD_H15, documentation_url="https://fred.stlouisfed.org/docs/api/fred/",
-            methodology=Revision("federal-reserve-board-h15-selected-rates", "1"),
-            notes="Board of Governors H.15 series distributed by Federal Reserve Bank of St. Louis.",
-        )
-        links = tuple(SourceSeries(source.revision, native) for native in self.native_ids)
-        check_acquisition(source, links, normalize=True)
+        policies = dict(self.policies)
+        if (len(policies) != len(self.policies) or not policies.keys() <= _SERIES.keys()
+                or (policies and self.policy_path is not None)):
+            raise AcquisitionError("FRED authorization must use one policy per native series and a single configuration")
+        if self.policy_path is not None:
+            policies = _read_policies(self.policy_path, self.key)
+        links = _authorized_links(self.native_ids, policies, self.key, as_of)
         series, payloads, windows = [], [], []
         for link in links:
             native = link.source_series_id
             response, data, locator = _request(transport, "series", native, self.key)
             first, last, vintage = _metadata(response, native, as_of)
-            artifacts = [self._capture(data, locator, f"{native}-metadata.json", source, link, acquired_at, vintage)]
+            artifacts = [self._capture(data, locator, f"{native}-metadata.json", link, acquired_at, vintage)]
             previous_day, count = None, None
             observations = []
             for page in range(_MAX_PAGES):
@@ -129,7 +156,7 @@ class FredAdapter:
                     limit=self.page_size, offset=offset,
                 )
                 count, rows = _page(response, native, first, last, as_of, offset, self.page_size, count)
-                payload = self._capture(data, locator, f"{native}-{offset}.json", source, link, acquired_at, vintage)
+                payload = self._capture(data, locator, f"{native}-{offset}.json", link, acquired_at, vintage)
                 artifacts.append(payload)
                 for row in rows:
                     if (not isinstance(row, dict) or row.get("realtime_start") != as_of.isoformat()
@@ -154,20 +181,20 @@ class FredAdapter:
                 Revision(f"fred-{native.lower()}", "1"), _SERIES[native],
                 "Published nominal annualized rate for the observation date.",
                 Measurement.INTEREST_RATE, Unit.FRACTION, Frequency.DAILY, Timing.POINT_IN_TIME, (link,),
-                "USD", Adjustments(Seasonality.UNADJUSTED, PriceBasis.NOMINAL), source.methodology,
+                "USD", Adjustments(Seasonality.UNADJUSTED, PriceBasis.NOMINAL), _SOURCE.methodology,
                 "Source percent divided by 100. Source missing values and calendar gaps are preserved.",
             )
-            series.append(NormalizedSeries(definition, tuple(observations), Normalization(self.revision),
+            series.append(NormalizedSeries(definition, tuple(observations), Normalization(_RATE_NORMALIZATION),
                                            tuple(item.artifact for item in artifacts)))
             payloads.extend(artifacts)
             windows.append(RecheckedWindow(definition.revision.id, first, last, authoritative_removals=True))
         units = tuple((item.definition.revision.id, Unit.PERCENT) for item in series)
-        return Candidate((source,), tuple(series), tuple(payloads), tuple(windows), units)
+        return Candidate(self.sources, tuple(series), tuple(payloads), tuple(windows), units)
 
     @staticmethod
-    def _capture(data, locator, name, source, link, acquired_at, vintage):
+    def _capture(data, locator, name, link, acquired_at, vintage):
         return capture_artifact(
-            data, source, (link,), name=name, format=ArtifactFormat.JSON, method=AcquisitionMethod.PUBLIC_API,
+            data, _SOURCE, (link,), name=name, format=ArtifactFormat.JSON, method=AcquisitionMethod.PUBLIC_API,
             acquired_at=acquired_at, locator=locator, vintage_on=vintage,
             notes="FRED series last-updated date. This does not date each original observation release.",
         )

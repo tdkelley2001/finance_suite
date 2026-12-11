@@ -51,20 +51,18 @@ skipped, or that the requested current release does not exist. The
 `current` command and `HistoricalStore.load_release(Revision(...),
 expected_content_id=...)` work offline. Keep the complete local store for
 exact historical reproduction. A later API request can return revised
-history and new artifact IDs.
+history and new artifact IDs. Merging source code does not transfer ignored
+local datasets to another checkout or development environment. Where
+permissions allow, transfer or back up the complete store with its
+manifest and dependencies to reproduce an exact release.
 
 Generate optional keys through the providers' free registration flows.
 Supply `BLS_API_KEY` and `FRED_API_KEY` through the process environment.
 For example, PowerShell can use [`Read-Host -MaskInput`](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host)
 on PowerShell 7.2 or later and Bash can use `read -rs` followed by
-`export`. FRED also requires `--fred-policy PATH` or `MONEYLAB_FRED_POLICY`
-pointing at a canonical `PermissionPolicy.to_json()` file with source-use
-authorization. Its rules must explicitly permit acquisition,
-normalized retention and internal research for the configured series.
-Include the official terms URL, the applicable authorization reference,
-review date and reviewer. Raw retention requires its own grant. Store
-keys and local authorization details outside Git and exclude keys from
-the policy file.
+`export`. Store keys outside Git and exclude them from local authorization
+files. See [FRED configuration](#fred-configuration) for the separate
+authorization and series selection requirements.
 
 Generic local CSV imports documented in [Historical data](HISTORICAL_DATA.md)
 remain available for operator-supplied files. The refresh command is
@@ -100,7 +98,9 @@ source-use evidence are recorded with the exact source revisions.
   release. [BLS API FAQ](https://www.bls.gov/developers/api_faqs.htm)
   · [API signature](https://www.bls.gov/developers/api_signature_v2.htm)
 - The monthly outputs exclude `M13` annual averages. Published missing
-  markers are explicit. Source footnotes remain in raw responses.
+  markers are explicit. Original footnotes remain in raw responses.
+  Normalized series limitations also record monthly footnote wording
+  alongside its native series, reference month, and code if supplied.
   Recognizable preliminary and revision markers set observation quality.
   October 2025 is a documented data gap; an omitted row is allowed only
   for that known month. Seasonal factors can revise the previous five
@@ -182,6 +182,38 @@ funds acquisition. [Board copyright notice](https://www.federalreserve.gov/discl
 · [FRED service terms](https://fred.stlouisfed.org/legal/)
 · [Board download notice](https://www.federalreserve.gov/datadownload/Download.aspx?rel=H15)
 
+#### FRED configuration
+
+Supply `FRED_API_KEY`, a repeatable `--fred-series ID`, and the local
+authorization file via `--fred-policy PATH` or `MONEYLAB_FRED_POLICY`.
+The file is a JSON object keyed by native series ID. Each value is the
+decoded JSON object from that series' reviewed `PermissionPolicy.to_json()`.
+For example, a DFF-only file has one top-level key, `DFF`. The earlier
+single-policy file format must be replaced with reviewed per-series entries.
+
+For each selected ID, verify applicable FRED and publisher terms and the
+scope of any separate authorization. Record the official terms URL,
+authorization reference, review date, and reviewer. Each selected policy
+must explicitly permit acquisition, normalized retention, and internal
+research. A separate grant governs raw-byte retention. MoneyLab records
+the policy on the native series and artifact inventory. The API key
+authenticates access and conveys no usage permission.
+
+```text
+python -m moneylab.historical refresh --source fred --fred-policy secrets/fred-dff.json --fred-series DFF
+python -m moneylab.historical refresh --source fred --fred-policy secrets/fred-rates.json --fred-series DFF --fred-series DGS10
+```
+
+The first example requests only the federal funds rate. The second
+requires both native policies. These flags also work with `--all`.
+FRED has no default selection. An absent or ineligible policy for any
+selected series skips the entire FRED collection before network contact.
+Adding authorized series to a previously accepted collection requires
+rechecking its existing series as part of the same release. A narrower
+selection cannot replace a release containing omitted series. Use a
+separate storage root for an intentionally narrower collection. Review
+source-use eligibility before using earlier data after a scope change.
+
 ## Transport, refresh decisions and current state
 
 The standard-library HTTP transport uses timeouts, a byte cap,
@@ -202,6 +234,27 @@ vintage evidence are compared. Acquisition timestamps, transport
 method, filenames, locators, raw byte hashes, artifact IDs and request
 partitioning alone do not trigger new analytical releases. Canonical
 content hashes still include their recorded provenance.
+
+BLS annotations use the existing normalized `limitations` field, with
+one line per native series, reference month, code and wording. The
+corresponding derived inflation history carries the level annotations.
+Canonical annotation text collapses whitespace, uppercases codes,
+ignores empty placeholders and sorts and deduplicates notes within
+each month. JSON formatting and row or note ordering therefore have
+no analytical effect. Substantive wording changes, additions and
+removals are reported as series metadata changes. The report's coverage
+includes the dated annotations, and numerical and observation-quality
+changes continue to be reported separately.
+
+The record schemas and CPI calculation revision stay the same. Existing
+release and raw artifact IDs remain valid. The first refresh using the
+annotation-aware adapter can publish a successor with the same values
+because it promotes previously raw-only wording into normalized metadata.
+An offline reparse of the December 5 BLS responses confirmed metadata
+changes across all four CPI series with the same observations and
+measurement conventions. The original BLS and Treasury releases and
+their local artifacts were verified byte for byte. The reparse published
+no successor release.
 
 The JSON report includes validated date windows, artifact IDs, series
 coverage and use assessments, exact release references, candidate

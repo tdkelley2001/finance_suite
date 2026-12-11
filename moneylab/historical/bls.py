@@ -26,6 +26,7 @@ _SERIES = {
     "CUSR0000SA0": (1947, "adjusted", Seasonality.ADJUSTED),
 }
 _OCTOBER_2025 = date(2025, 10, 1)
+_LEVEL_NORMALIZATION = Revision("bls-timeseries-adapter", "1")
 
 
 def partition_years(native_starts, through_year, limit):
@@ -63,16 +64,17 @@ def _provider_series(data, requested, label, secret):
 def _footnotes(raw):
     if not isinstance(raw, list) or any(not isinstance(note, dict) for note in raw):
         raise AcquisitionError("BLS observation has an invalid footnote field")
-    codes = []
+    notes = set()
     for note in raw:
         code, wording = note.get("code", ""), note.get("text", "")
         if (not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]{0,12}", code)
                 or not isinstance(wording, str) or len(wording) > 500
-                or any(ord(ch) < 32 for ch in wording)):
+                or any(ord(ch) < 32 and ch not in "\t\r\n" for ch in wording)):
             raise AcquisitionError("BLS observation has an invalid footnote")
+        wording = " ".join(wording.split())
         if code or wording:
-            codes.append((code.upper(), wording))
-    return tuple(codes)
+            notes.add((code.upper(), wording))
+    return tuple(sorted(notes))
 
 
 def _parse_rows(rows, key, start_year, end_year, through, artifact_content_id):
@@ -128,7 +130,7 @@ class BlsAdapter:
     start_year: int = 1913
     through: date | None = None
     collection_id = "bls-cpi"
-    revision = Revision("bls-timeseries-adapter", "1")
+    revision = Revision("bls-timeseries-adapter", "2")
     sources = (BLS_SOURCE,)
 
     def acquire(self, transport, *, acquired_at, as_of):
@@ -191,19 +193,20 @@ class BlsAdapter:
         series, windows = [], []
         for native, (_, slug, seasonality) in _SERIES.items():
             relevant = tuple(item.artifact for item in payloads if links[native] in item.artifact.source_series)
-            limitations = "1982–84 = 100. Annual averages excluded. Historical levels can be revised."
-            for day, footnotes in sorted(notes_by_series[native].items()):
-                codes = ", ".join(code for code, _ in footnotes if code)
-                if codes:
-                    limitations += f" BLS footnote codes {codes} on {day:%Y-%m}; text in the source response."
+            annotations = "\n".join(
+                f"BLS {native} {day:%Y-%m} [{code or 'no code'}] {wording}".rstrip()
+                for day, footnotes in sorted(notes_by_series[native].items())
+                for code, wording in footnotes
+            )
             definition = SeriesDefinition(
                 Revision(f"bls-{native.lower()}", "1"), f"CPI-U all items, {slug}",
                 "Monthly U.S. city average CPI for all urban consumers, index reference-period level.",
                 Measurement.CONSUMER_PRICE_INDEX, Unit.INDEX_POINTS, Frequency.MONTHLY, Timing.REFERENCE_PERIOD,
-                (links[native],), "USD", Adjustments(seasonality, PriceBasis.NOMINAL), BLS_SOURCE.methodology, limitations,
+                (links[native],), "USD", Adjustments(seasonality, PriceBasis.NOMINAL), BLS_SOURCE.methodology,
+                "1982–84 = 100. Annual averages excluded. Historical levels can be revised.",
             )
             observations = NormalizedSeries(definition, tuple(data_by_series[native].values()),
-                                            Normalization(self.revision), relevant)
+                                            Normalization(_LEVEL_NORMALIZATION), relevant, limitations=annotations)
             inflation = derive_index_changes(
                 observations, Revision(f"bls-cpi-inflation-{slug}", "1"),
                 name=f"CPI-U monthly inflation, {slug}", meaning="Simple change from the preceding CPI reference month.",

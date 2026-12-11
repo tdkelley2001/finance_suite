@@ -193,7 +193,8 @@ def _coverage(candidate, accepted_references):
             start(summary.first_usable), start(summary.last_usable),
             summary.observation_count - summary.explicit_missing_count, summary.explicit_missing_count,
             len(summary.gaps), tuple(sorted({item.vintage_on for item in (*series.artifacts, *series.observations)
-                                            if item.vintage_on is not None})), permissions, definition.limitations,
+                                            if item.vintage_on is not None})), permissions,
+            "\n".join(text for text in (definition.limitations, series.limitations) if text),
         )
 
 

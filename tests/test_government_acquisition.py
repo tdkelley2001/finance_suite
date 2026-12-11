@@ -1,11 +1,13 @@
 """Deterministic tests for government ingestion and local release decisions."""
 
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from email.message import Message
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from moneylab.domain.values import Revision
+from moneylab.historical.__main__ import main
 from moneylab.historical.acquisition import (
     AcquisitionError, AcquisitionSkipped, Candidate, RecheckedWindow, RequestPlan, capture_artifact,
 )
@@ -101,6 +104,10 @@ def _fred_policy():
                    license_reference="Synthetic provider authorization for offline tests only")
 
 
+def _fred_adapter(*native_ids):
+    return FredAdapter(SECRET, tuple((native, _fred_policy()) for native in native_ids), native_ids, page_size=2)
+
+
 def _fred_response(plan):
     parsed = urlsplit(plan.locator)
     query = {name: values[0] for name, values in parse_qs(parsed.query).items()}
@@ -151,7 +158,9 @@ class BlsTests(unittest.TestCase):
         self.assertIs(inflation.definition.timing, Timing.CALENDAR_PERIOD)
         self.assertEqual(len(levels.observations), 4)
         self.assertIs(levels.observations[1].quality, Quality.REVISED)
-        self.assertIn("footnote codes R", levels.definition.limitations)
+        self.assertIn("BLS CUUR0000SA0 2026-02 [R] Revised", levels.limitations)
+        self.assertIn("BLS CUUR0000SA0 2026-04 [X] Data unavailable", levels.limitations)
+        self.assertEqual(inflation.limitations, levels.limitations)
         self.assertEqual(tuple(row.value for row in inflation.observations),
                          (None, Decimal("0.10"), Decimal("-0.10"), None))
         self.assertIs(levels.observations[-1].missing, MissingReason.UNAVAILABLE)
@@ -245,14 +254,93 @@ class TreasuryTests(unittest.TestCase):
 
 class FredTests(unittest.TestCase):
     def test_key_and_explicit_rights_are_required_before_network(self):
-        for adapter in (FredAdapter(), FredAdapter(key=SECRET), FredAdapter(policy=_fred_policy())):
+        configured = _fred_adapter("DFF")
+        for adapter in (FredAdapter(), replace(configured, policies=()), replace(configured, key=None),
+                        replace(configured, native_ids=())):
             transport = StubTransport(_fred_response)
             with self.assertRaises(AcquisitionSkipped):
                 adapter.acquire(transport, acquired_at=STAMP, as_of=TODAY)
             self.assertEqual(transport.plans, [])
 
+    def test_dff_only_cli_uses_only_its_native_policy(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "data"
+            policy_path = Path(directory) / "authorization.json"
+            policy_path.write_text(json.dumps({"DFF": json.loads(_fred_policy().to_json())}), encoding="utf-8")
+            transport = StubTransport(_fred_response)
+            output = StringIO()
+            with (patch.dict(os.environ, {"FRED_API_KEY": SECRET}),
+                  patch("moneylab.historical.__main__.HttpTransport", return_value=transport),
+                  patch("moneylab.historical.__main__.refresh",
+                        side_effect=lambda store, adapters, http: refresh(
+                            store, adapters, http, acquired_at=LATER, as_of=TODAY,
+                        )),
+                  redirect_stdout(output)):
+                status = main(["refresh", "--source", "fred", "--root", str(root),
+                               "--fred-policy", str(policy_path), "--fred-series", "DFF"])
+            self.assertEqual(status, 0)
+            self.assertTrue(transport.plans)
+            self.assertTrue(all(parse_qs(urlsplit(plan.locator).query)["series_id"] == ["DFF"]
+                                for plan in transport.plans))
+            dataset = RefreshState(HistoricalStore(root)).current(FredAdapter.collection_id)
+            self.assertIsNone(dataset.release.sources[0].permissions)
+            series, = dataset.series
+            link, = series.definition.sources
+            self.assertEqual((link.source_series_id, link.permissions), ("DFF", _fred_policy()))
+            self.assertTrue(all(artifact.source_series == (link,) for artifact in series.artifacts))
+            self.assertNotIn(SECRET, output.getvalue())
+
+    def test_unlisted_or_ineligible_native_series_blocks_entire_request(self):
+        configured = _fred_adapter("DFF", "DGS10")
+        permitted = _fred_policy()
+        for policy, diagnostic in (
+            (None, "authorization policy"),
+            (replace(permitted, rules=()), "unknown"),
+            (replace(permitted, rules=(UsagePermission(DataUse.ACQUISITION, PermissionStatus.PROHIBITED),)),
+             "prohibited"),
+        ):
+            policies = (("DFF", permitted),) if policy is None else (("DFF", permitted), ("DGS10", policy))
+            transport = StubTransport(_fred_response)
+            with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(AcquisitionSkipped, diagnostic) as failure:
+                replace(configured, policies=policies).acquire(transport, acquired_at=LATER, as_of=TODAY)
+            self.assertEqual(transport.plans, [])
+            self.assertIn("DGS10", str(failure.exception))
+            self.assertNotIn(SECRET, str(failure.exception))
+
+    def test_multiple_series_publish_with_separate_policy_and_retention(self):
+        dff = _fred_policy()
+        treasury = replace(dff, license_reference="Synthetic Treasury-only authorization",
+                           rules=tuple(rule for rule in dff.rules if rule.use is not DataUse.RETAIN_RAW_BYTES))
+        adapter = replace(_fred_adapter("DFF", "DGS10"), policies=(("DFF", dff), ("DGS10", treasury)))
+        with TemporaryDirectory() as directory:
+            store = HistoricalStore(directory)
+            transport = StubTransport(_fred_response)
+            report, = refresh(store, (adapter,), transport, acquired_at=LATER, as_of=TODAY)
+            self.assertIs(report.status, Status.UPDATED)
+            self.assertEqual(len(transport.plans), 6)
+            daily, yield_rate = RefreshState(store).current(adapter.collection_id).series
+            self.assertEqual(daily.definition.sources[0].permissions, dff)
+            self.assertEqual(yield_rate.definition.sources[0].permissions, treasury)
+            self.assertTrue(all(item.retention is RawRetention.RETAINED for item in daily.artifacts))
+            self.assertTrue(all(item.retention is RawRetention.REFERENCE_ONLY for item in yield_rate.artifacts))
+
+    def test_flat_policy_duplicate_scope_and_credential_in_policy_fail_safely(self):
+        payload = _fred_policy().to_json()
+        encoded_secret = replace(_fred_policy(), license_reference=SECRET).to_json().replace("sample", "\\u0073ample")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "authorization.json"
+            adapter = FredAdapter(SECRET, native_ids=("DFF",), policy_path=path)
+            for data in (payload, '{"DFF":' + payload + ',"DFF":' + payload + '}',
+                         '{"DFF":' + encoded_secret + '}'):
+                path.write_text(data, encoding="utf-8")
+                transport = StubTransport(_fred_response)
+                with self.assertRaises(AcquisitionError) as failure:
+                    adapter.acquire(transport, acquired_at=LATER, as_of=TODAY)
+                self.assertEqual(transport.plans, [])
+                self.assertNotIn(SECRET, str(failure.exception))
+
     def test_pagination_date_units_missing_and_credential_hygiene(self):
-        adapter = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        adapter = _fred_adapter("DGS10")
         transport = StubTransport(_fred_response)
         with TemporaryDirectory() as directory:
             store = HistoricalStore(directory)
@@ -273,7 +361,7 @@ class FredTests(unittest.TestCase):
             self.assertNotIn(SECRET, plan.locator + repr(plan))
 
     def test_bad_metadata_pagination_bad_dates_and_provider_errors(self):
-        adapter = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        adapter = _fred_adapter("DGS10")
         corruptions = (
             (0, lambda payload: payload["seriess"][0].update(id="DGS2")),
             (0, lambda payload: payload["seriess"][0].update(units="Index")),
@@ -370,6 +458,73 @@ class RefreshTests(unittest.TestCase):
         accepted = self.state.current(self.adapter.collection_id)
         self.assertEqual(accepted.release.series, self.store.load_release(initial.current.revision).release.series)
 
+    def test_bls_annotation_equivalence_ignores_wire_format_and_order(self):
+        def extra_notes(records):
+            for record in records:
+                row = next(row for row in record["data"] if row["period"] == "M02")
+                row["footnotes"].append({"code": "S", "text": "Reference series note"})
+
+        initial = self.run_refresh(lambda plan: _bls_response(plan, change=extra_notes))
+
+        def reformat(plan):
+            response = json.loads(_bls_response(plan, change=extra_notes))
+            records = response["Results"]["series"]
+            records.reverse()
+            for record in records:
+                record["data"].reverse()
+                row = next(row for row in record["data"] if row["period"] == "M02")
+                row["footnotes"].reverse()
+                row["footnotes"].append({})
+                row["footnotes"].append({"code": "s", "text": "  Reference  series\tnote  "})
+            return json.dumps(response, sort_keys=True, indent=2).encode()
+
+        later = self.run_refresh(reformat, LATER)
+        self.assertIs(later.status, Status.UNCHANGED)
+        self.assertEqual(later.current, initial.current)
+        first_artifact, = initial.artifacts
+        later_artifact, = later.artifacts
+        self.assertNotEqual(self.store.load_artifact(first_artifact).sha256,
+                            self.store.load_artifact(later_artifact).sha256)
+
+    def test_bls_changed_wording_updates_only_its_native_series_and_derived_history(self):
+        initial = self.run_refresh()
+
+        def revise(records):
+            record = next(record for record in records if record["seriesID"] == UNADJUSTED)
+            row = next(row for row in record["data"] if row["period"] == "M02")
+            row["footnotes"][0]["text"] = "Revised to correct the published reference index"
+
+        updated = self.run_refresh(lambda plan: _bls_response(plan, change=revise), LATER)
+        self.assertIs(updated.status, Status.UPDATED)
+        self.assertEqual(updated.previous, initial.current)
+        for index, item in enumerate(updated.changes):
+            self.assertEqual(item.categories, (Change.METADATA,) if index < 2 else (Change.UNCHANGED,))
+            self.assertTrue(item.semantics_compatible)
+            self.assertEqual(item.observations, ())
+        self.assertIn("BLS CUUR0000SA0 2026-02 [R] Revised to correct the published reference index",
+                      updated.coverage[0].limitations)
+        prior = self.store.load_release(initial.current.revision, expected_content_id=initial.current.content_id)
+        before = next(item for item in prior.series if item.definition.revision.id == "bls-cuur0000sa0")
+        self.assertIn("BLS CUUR0000SA0 2026-02 [R] Revised\n", before.limitations)
+        self.assertNotIn("correct the published", before.limitations)
+
+    def test_bls_added_and_removed_text_only_annotations_trigger_releases(self):
+        def annotate(records):
+            row = next(row for row in records[1]["data"] if row["period"] == "M01")
+            row["footnotes"] = [{"text": "Reference sample differs from previous months"}]
+
+        original = self.run_refresh()
+        added = self.run_refresh(lambda plan: _bls_response(plan, change=annotate), LATER)
+        removed = self.run_refresh(stamp=LATER)
+        for report, expected_previous in ((added, original), (removed, added)):
+            self.assertIs(report.status, Status.UPDATED)
+            self.assertEqual(report.previous, expected_previous.current)
+            self.assertEqual(report.changes[2].categories, (Change.METADATA,))
+        annotation = "BLS CUSR0000SA0 2026-01 [no code] Reference sample differs from previous months"
+        self.assertIn(annotation, added.coverage[2].limitations)
+        self.assertNotIn(annotation, removed.coverage[2].limitations)
+        self.assertEqual(len(self.store.list_releases()), 3)
+
     def test_new_and_revised_periods_preserve_prior_and_update_both_derived_months(self):
         initial = self.run_refresh()
         updated = self.run_refresh(lambda plan: _bls_response(plan, through=(2026, 5), february="120"), LATER)
@@ -401,7 +556,7 @@ class RefreshTests(unittest.TestCase):
                 raise AcquisitionError("fixture partition unavailable")
             return _fred_response(plan) if "stlouisfed" in plan.url else _bls_response(plan)
 
-        fred = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        fred = _fred_adapter("DGS10")
         failed, success = refresh(self.store, (self.adapter, fred), StubTransport(fail_second),
                                   acquired_at=LATER, as_of=TODAY)
         self.assertIs(failed.status, Status.FAILED)
@@ -423,7 +578,7 @@ class RefreshTests(unittest.TestCase):
                 ]
             return _wire(payload)
 
-        fred = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        fred = _fred_adapter("DGS10")
         self.run_refresh(_fred_response, adapter=fred)
         second = self.run_refresh(lambda plan: response(plan, [(1, "."), (2, "4.25"), (3, "4.30")]), LATER, fred)
         self.assertEqual([item.category for item in second.changes[0].observations], [Change.MISSING, Change.RESOLVED])
@@ -434,17 +589,18 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(failed.current, third.current)
 
     def test_permission_metadata_changes_and_incompatible_differences(self):
-        base = FredAdapter(SECRET, _fred_policy(), ("DGS10",), page_size=2)
+        base = _fred_adapter("DGS10")
         initial = self.run_refresh(_fred_response, adapter=base)
-        new_policy = replace(base.policy, rules=base.policy.rules + (
+        policy = _fred_policy()
+        new_policy = replace(policy, rules=policy.rules + (
             UsagePermission(DataUse.PUBLIC_COMPUTATION, PermissionStatus.PROHIBITED),
         ))
-        eligible = self.run_refresh(_fred_response, LATER, replace(base, policy=new_policy))
+        eligible = self.run_refresh(_fred_response, LATER, replace(base, policies=(("DGS10", new_policy),)))
         self.assertIs(eligible.status, Status.UPDATED)
         self.assertIn(Change.PERMISSIONS, eligible.changes[0].categories)
         self.assertEqual(eligible.previous, initial.current)
         blocked = replace(new_policy, rules=tuple(rule for rule in new_policy.rules if rule.use is not DataUse.INTERNAL_RESEARCH))
-        denied = self.run_refresh(_fred_response, LATER, replace(base, policy=blocked))
+        denied = self.run_refresh(_fred_response, LATER, replace(base, policies=(("DGS10", blocked),)))
         self.assertIs(denied.status, Status.SKIPPED)
         self.assertEqual(denied.current, eligible.current)
 
@@ -453,7 +609,7 @@ class RefreshTests(unittest.TestCase):
             revision = base.revision
 
             def acquire(self, transport, **options):
-                candidate = replace(base, policy=new_policy).acquire(transport, **options)
+                candidate = replace(base, policies=(("DGS10", new_policy),)).acquire(transport, **options)
                 original, = candidate.series
                 definition = replace(original.definition, currency="CAD", unit=Unit.PERCENT,
                                      timing=Timing.PERIOD_AVERAGE,
@@ -467,6 +623,23 @@ class RefreshTests(unittest.TestCase):
         self.assertIn(Change.METADATA, changed.changes[0].categories)
         self.assertFalse(changed.changes[0].semantics_compatible)
         self.assertIsNone(changed.changes[0].observations[0].difference)
+
+    def test_fred_unauthorized_failure_and_narrower_selection_keep_release(self):
+        base = _fred_adapter("DFF", "DGS10")
+        initial = self.run_refresh(_fred_response, adapter=base)
+        transport = StubTransport(_fred_response)
+        reduced_scope = _fred_adapter("DFF")
+        unauthorized = replace(reduced_scope, native_ids=base.native_ids)
+        report, = refresh(self.store, (unauthorized,), transport, acquired_at=LATER, as_of=TODAY)
+        self.assertIs(report.status, Status.SKIPPED)
+        self.assertEqual(transport.plans, [])
+        self.assertNotIn(SECRET, report.to_json())
+        self.assertEqual(report.current, initial.current)
+        failed = self.run_refresh(_fred_response, LATER, reduced_scope)
+        self.assertIs(failed.status, Status.FAILED)
+        self.assertEqual(failed.current, initial.current)
+        self.assertEqual(self.store.list_releases(), (initial.current,))
+        self.assertEqual(self.state.current(base.collection_id).release.content_id, initial.current.content_id)
 
     def test_corrupt_pointer_and_failed_atomic_replace_retain_exact_release(self):
         self.assertIsNone(self.state.current(self.adapter.collection_id))
