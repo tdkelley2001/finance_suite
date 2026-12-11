@@ -16,6 +16,8 @@ collection names, commands and published return methodology.
 The [fixed-income methodology](FIXED_INCOME_PRICING.md) covers the direct
 Federal Reserve Board fitted nominal curve collection and historical
 bond valuation.
+The [Treasury reconstruction workflow](TREASURY_RETURN_RECONSTRUCTION.md)
+publishes monthly strategy returns from an exact retained Board release.
 
 ## Run a refresh
 

@@ -26,7 +26,7 @@ FED_CURVE_ASSEMBLY = Revision("fed-nominal-curve-assembly", "1")
 
 
 _CURVE_COLUMNS = PARAMETERS + ZERO_COLUMNS
-_KEYS = tuple(map(series_key, _CURVE_COLUMNS))
+CURVE_SERIES_IDS = tuple(map(series_key, _CURVE_COLUMNS))
 
 
 class CurveUnavailable(HistoricalDataError):
@@ -57,6 +57,13 @@ class SelectionStatus(str, Enum):
     INCOMPLETE_MONTH = "incomplete_month"
 
 
+class CurveAbsence(str, Enum):
+    NO_OBSERVATION = "no_observation"
+    STALE = "stale"
+    UNUSABLE = "unusable_curve"
+    INELIGIBLE = "ineligible_curve"
+
+
 @dataclass(frozen=True, slots=True)
 class CurveSelection:
     cutoff: date
@@ -64,6 +71,7 @@ class CurveSelection:
     result: HistoricalCurve | None = None
     lag_days: int | None = None
     reason: str = ""
+    absence: CurveAbsence | None = None
 
 
 class FedCurveHistory:
@@ -71,14 +79,14 @@ class FedCurveHistory:
 
     @classmethod
     def load(cls, store: HistoricalStore, release: ReleaseReference):
-        return cls(store.load_release(release.revision, expected_content_id=release.content_id, series_ids=_KEYS))
+        return cls(store.load_release(release.revision, expected_content_id=release.content_id, series_ids=CURVE_SERIES_IDS))
 
     def __init__(self, dataset: LoadedDataset):
         release = dataset.release
         if release.revision.id != FED_COLLECTION:
             raise HistoricalDataError("curve assembly requires the Board nominal curve collection")
         histories = {item.definition.revision.id: item for item in dataset.series}
-        if not set(_KEYS) <= histories.keys():
+        if not set(CURVE_SERIES_IDS) <= histories.keys():
             raise HistoricalDataError("curve assembly requires all parameter and zero-yield support series")
         references = {ref.revision.id: ref for ref in release.series}
         sources = tuple(item for item in release.sources
@@ -88,9 +96,9 @@ class FedCurveHistory:
         self._source, = sources
         self._release = ReleaseReference(release.revision, release.content_id)
         self._release_permissions = release.permissions
-        self._histories = tuple(histories[key] for key in _KEYS)
+        self._histories = tuple(histories[key] for key in CURVE_SERIES_IDS)
         self._evidence = []
-        for native, key, history in zip(_CURVE_COLUMNS, _KEYS, self._histories):
+        for native, key, history in zip(_CURVE_COLUMNS, CURVE_SERIES_IDS, self._histories):
             definition = history.definition
             measurement, unit, _ = column_convention(native)
             if (references.get(key) != history.reference or definition.measurement is not measurement
@@ -110,6 +118,12 @@ class FedCurveHistory:
                                    release_permissions=release.permissions)
         if not self._usage.explicitly_permitted:
             raise HistoricalDataError("curve evidence requires explicit permission for internal research")
+
+    @property
+    def observation_span(self) -> tuple[date, date]:
+        if not self._dates:
+            raise HistoricalDataError("the curve release has no dated coefficient observations")
+        return self._dates[0], self._dates[-1]
 
     def on(self, day: date) -> HistoricalCurve:
         if type(day) is not date:
@@ -158,6 +172,7 @@ class FedCurveHistory:
             raise HistoricalDataError("select using either target maturities or one existing fixed-rate bond")
         latest = bisect_right(self._dates, cutoff)
         reason = "no observation within the configured freshness window"
+        absence = CurveAbsence.STALE if latest else CurveAbsence.NO_OBSERVATION
         for index in range(latest - 1, -1, -1):
             day = self._dates[index]
             lag = (cutoff - day).days
@@ -172,9 +187,10 @@ class FedCurveHistory:
                         result.curve.maturity(maturity)
             except (CurveUnavailable, FixedIncomeError) as exc:
                 reason = str(exc)
+                absence = CurveAbsence.UNUSABLE if isinstance(exc, CurveUnavailable) else CurveAbsence.INELIGIBLE
             else:
                 return CurveSelection(cutoff, SelectionStatus.AVAILABLE, result, lag)
-        return CurveSelection(cutoff, SelectionStatus.UNAVAILABLE, reason=reason)
+        return CurveSelection(cutoff, SelectionStatus.UNAVAILABLE, reason=reason, absence=absence)
 
     def month_end(self, month: date, *, as_of: date, max_lag_days=7, required_maturities=(),
                   bond: FixedRateBond | None = None) -> CurveSelection:

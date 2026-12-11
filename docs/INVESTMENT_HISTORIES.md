@@ -304,14 +304,11 @@ review. Monthly average equity prices and interpolated dividend inputs
 require explicit treatment in any proposed return reconstruction.
 [Shiller source assessment](HISTORICAL_SOURCE_USE.md#robert-j-shillers-extended-us-equity-evidence)
 
-M04D1B2B1 acquired the Board's original fitted nominal curves and
-compared them with Treasury par yields. The pricing reference describes
-dated maturity eligibility, individual bond valuation and the decisions
-still required for rolling bond portfolios in M04D1B2B2. M04D1B2B3
-still needs to verify bill discount quotations and define the separate
-cash return methodology. French RF and the annual Damodaran publications
-provide benchmarks for compatible comparisons.
-[Fixed-income pricing](FIXED_INCOME_PRICING.md)
+M04D1B2B2 published monthly hypothetical Treasury returns and compared
+complete calendar years of the ten-year par strategy with the retained
+Damodaran annual bond series. M04D1B2B3 still needs bill discount
+quotations and a separate cash return methodology. French RF remains
+complementary published evidence. [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
 
 M04D1B2C should assess SEC Form N-PORT and other permitted fund histories
 at the series and share-class level. Validate reported periods, return

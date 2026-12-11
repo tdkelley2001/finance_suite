@@ -57,8 +57,12 @@ def _decode(value, target):
     if origin is tuple:
         if not isinstance(value, list):
             raise ValueError("expected a JSON array")
-        item_type, _ = get_args(target)
-        return tuple(_decode(item, item_type) for item in value)
+        types = get_args(target)
+        if len(types) == 2 and types[1] is Ellipsis:
+            return tuple(_decode(item, types[0]) for item in value)
+        if len(value) != len(types):
+            raise ValueError("unexpected length for fixed-size tuple")
+        return tuple(_decode(item, item_type) for item, item_type in zip(value, types))
     if is_dataclass(target):
         types = _record_types(target)
         if not isinstance(value, dict) or value.keys() != types.keys():
