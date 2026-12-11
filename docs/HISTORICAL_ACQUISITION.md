@@ -9,6 +9,11 @@ exact release and uses the existing historical store for artifacts,
 normalized series and release manifests. Analysis loads those releases
 from local storage with no provider calls or credentials.
 
+The [source-use readiness register](HISTORICAL_SOURCE_USE.md) records
+current eligibility and outstanding rights review across historical sources.
+See [published investment returns](INVESTMENT_HISTORIES.md) for the investment
+collection names, commands and published return methodology.
+
 ## Run a refresh
 
 From the repository root, use the Python 3.11 development environment.
@@ -349,16 +354,3 @@ path and stochastic methodologies unchanged. Twenty-one representative
 serialized outputs match merged main `5094eebb1aa87f1f0223c91781cb086b56c94178`
 byte for byte across financial execution, stochastic paths and
 historical contracts.
-
-## Next acquisition milestone
-
-An investment adapter can implement the same request, validation,
-complete native inventory and release contracts for ZIP or workbook
-payloads. Source-specific parsers and investment definitions should
-carry distribution treatment, total-return versus price-return meaning,
-and the lineage of any reconstruction or proxy. The Kenneth French
-Data Library, other academic series, original government inputs,
-fund histories and permitted local histories need separate rights and
-methodology review. This milestone acquires only government CPI and
-rate data. It supplies no path replay, investment returns or empirical
-stochastic calibration.

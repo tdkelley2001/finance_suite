@@ -14,6 +14,9 @@ from .provenance import ArtifactFormat, RawArtifact, ScopedRawArtifact, SourceSe
 
 class Measurement(str, Enum):
     TOTAL_RETURN = "total_return"
+    MARKET_EXCESS_RETURN = "market_excess_return"
+    FACTOR_PREMIUM = "factor_premium"
+    RISK_FREE_RETURN = "risk_free_holding_period_return"
     PRICE_RETURN = "price_return"
     TOTAL_RETURN_INDEX = "total_return_index"
     PRICE_INDEX = "price_index"
@@ -92,9 +95,10 @@ class Adjustments:
                 raise HistoricalDataError(f"expected an explicit {expected.__name__} convention")
 
 
-_INVESTMENT = {Measurement.TOTAL_RETURN, Measurement.PRICE_RETURN,
-               Measurement.TOTAL_RETURN_INDEX, Measurement.PRICE_INDEX}
-_CHANGES = {Measurement.TOTAL_RETURN, Measurement.PRICE_RETURN, Measurement.INFLATION}
+_UNLEVERED = {Measurement.TOTAL_RETURN, Measurement.PRICE_RETURN, Measurement.RISK_FREE_RETURN}
+_PREMIUMS = {Measurement.MARKET_EXCESS_RETURN, Measurement.FACTOR_PREMIUM}
+_INVESTMENT = _UNLEVERED | _PREMIUMS | {Measurement.TOTAL_RETURN_INDEX, Measurement.PRICE_INDEX}
+_CHANGES = _UNLEVERED | _PREMIUMS | {Measurement.INFLATION}
 _POSITIVE_LEVELS = {Measurement.TOTAL_RETURN_INDEX, Measurement.PRICE_INDEX, Measurement.CONSUMER_PRICE_INDEX}
 _PERCENT_UNITS = {Unit.FRACTION, Unit.PERCENT}
 _UNITS = {
@@ -329,7 +333,7 @@ def validate_observation(definition: SeriesDefinition, item: Observation) -> Non
     if value is None:
         return
     measurement = definition.measurement
-    if measurement in _CHANGES:
+    if measurement in _UNLEVERED or measurement is Measurement.INFLATION:
         minimum = -1 if definition.unit is Unit.FRACTION else -100
         if value < minimum or (measurement is Measurement.INFLATION and value == minimum):
             raise HistoricalDataError("return below -100% or nonpositive inflation growth factor")

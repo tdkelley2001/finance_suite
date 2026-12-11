@@ -7,6 +7,8 @@ projection assumption. Economic path methodologies determine how evidence
 becomes executable, and financial drivers determine its financial effects.
 See [Historical acquisition](HISTORICAL_ACQUISITION.md) for the on-demand
 source adapters, refresh reports, and initial government releases.
+See [published investment returns](INVESTMENT_HISTORIES.md) for the acquired
+investment research histories and the source-specific transformations.
 
 ## Sources, artifacts, and permissions
 
@@ -63,7 +65,12 @@ and remain subject to the new checks on new writes and publications.
 A `SeriesDefinition` declares one measurement and unit, a frequency, timing,
 currency where applicable, adjustment conventions, construction reference,
 and known limitations. Total returns and price returns have separate
-measurements. Total-return, price, consumer-price and general index levels
+measurements. A market excess return records the difference from a cash
+benchmark, and a factor premium records a research spread. Both may be
+below −100%. A risk-free holding-period return records the published
+period return on a cash benchmark. It uses calendar-period timing and
+the investment return floor. Quoted yields follow rate validation.
+Total-return, price, consumer-price and general index levels
 also remain distinct. The library can represent rates and yields, monetary
 amounts, ratios, percentages, counts and time durations. A Treasury yield
 describes a rate, and can be negative. Bond investment returns require
