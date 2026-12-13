@@ -18,6 +18,10 @@ Federal Reserve Board fitted nominal curve collection and historical
 bond valuation.
 The [Treasury reconstruction workflow](TREASURY_RETURN_RECONSTRUCTION.md)
 publishes monthly strategy returns from an exact retained Board release.
+The [Treasury bill workflow](TREASURY_BILL_RECONSTRUCTION.md) refreshes
+official daily discount and coupon-equivalent quotations with
+`--source treasury-bills` and uses exact local releases for cash
+accrual and held-to-maturity reconstruction.
 
 ## Run a refresh
 

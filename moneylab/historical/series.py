@@ -23,6 +23,8 @@ class Measurement(str, Enum):
     CONSUMER_PRICE_INDEX = "consumer_price_index"
     INFLATION = "inflation"
     INTEREST_RATE = "interest_rate_or_yield"
+    BILL_BANK_DISCOUNT_RATE = "bill_bank_discount_rate"
+    BILL_COUPON_EQUIVALENT_YIELD = "bill_coupon_equivalent_yield"
     FITTED_ZERO_YIELD = "fitted_continuous_zero_coupon_yield"
     FITTED_PAR_YIELD = "fitted_coupon_equivalent_par_yield"
     INSTANT_FORWARD_RATE = "fitted_continuous_instantaneous_forward_rate"
@@ -111,8 +113,9 @@ _FITTED_RATES = {
     Measurement.FITTED_ZERO_YIELD, Measurement.FITTED_PAR_YIELD, Measurement.INSTANT_FORWARD_RATE,
     Measurement.PAR_FORWARD_RATE, Measurement.CURVE_COEFFICIENT,
 }
+_QUOTED_RATES = {Measurement.INTEREST_RATE, Measurement.BILL_BANK_DISCOUNT_RATE, Measurement.BILL_COUPON_EQUIVALENT_YIELD}
 _UNITS = {
-    **{item: _PERCENT_UNITS for item in _CHANGES | _FITTED_RATES | {Measurement.INTEREST_RATE}},
+    **{item: _PERCENT_UNITS for item in _CHANGES | _FITTED_RATES | _QUOTED_RATES},
     **{item: {Unit.INDEX_POINTS} for item in _POSITIVE_LEVELS | {Measurement.GENERAL_INDEX}},
     Measurement.RATIO: _PERCENT_UNITS | {Unit.PERCENTAGE_POINTS},
     Measurement.MONETARY_AMOUNT: {Unit.CURRENCY},

@@ -328,9 +328,12 @@ or commercial indices remains subsequent empirical work.
 
 ## Handoff
 
-M04D1B2B3 still needs distinct Treasury bill quotations and bill-roll
-methodology. French published risk-free returns, cash-account interest
-and actual money-market returns are separate evidence. M04D1B2C can
+M04D1B2B3 uses distinct Treasury bill quotations with separate
+cash-accrual and held-to-maturity methodologies. French published
+risk-free returns, cash-account interest and actual money-market
+returns are separate evidence. [Treasury bill reconstruction](TREASURY_BILL_RECONSTRUCTION.md)
+
+M04D1B2C can
 compare these fixed maturity grids with suitable Treasury funds, allowing
 for duration, maturity distribution, weighting, liquidity, turnover,
 security selection and expenses. M04D1B3 and M04D2 should preserve

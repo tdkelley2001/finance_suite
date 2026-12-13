@@ -18,11 +18,13 @@ from .refresh import RefreshState, Status, refresh
 from .storage import HistoricalStore, ReleaseReference
 from .transport import HttpTransport
 from .treasury import TreasuryAdapter
+from .treasury_bills import TreasuryBillAdapter
 
 
 _INVESTMENT_ADAPTERS = {**FRENCH_SOURCES, "damodaran": DamodaranAdapter()}
 _COLLECTIONS = {
     "bls": BlsAdapter.collection_id, "treasury": TreasuryAdapter.collection_id, "fred": FredAdapter.collection_id,
+    "treasury-bills": TreasuryBillAdapter.collection_id,
     FedNominalAdapter.collection_id: FedNominalAdapter.collection_id,
     **{key: adapter.collection_id for key, adapter in _INVESTMENT_ADAPTERS.items()},
 }
@@ -53,6 +55,7 @@ def _parser():
     commands.choices["refresh"].add_argument("--bls-start-year", type=int, default=1913)
     commands.choices["refresh"].add_argument("--bls-through", type=_month_argument, metavar="YYYY-MM")
     commands.choices["refresh"].add_argument("--treasury-through", type=_date_argument, metavar="YYYY-MM-DD")
+    commands.choices["refresh"].add_argument("--treasury-bills-through", type=_date_argument, metavar="YYYY-MM-DD")
     commands.choices["refresh"].add_argument("--fred-policy", type=Path, default=os.environ.get("MONEYLAB_FRED_POLICY"))
     commands.choices["refresh"].add_argument(
         "--fred-series", action="append", default=[], choices=tuple(native for native, _ in FRED_SERIES),
@@ -76,6 +79,7 @@ def main(argv=None):
         adapters = {
             "bls": BlsAdapter(os.environ.get("BLS_API_KEY"), args.bls_start_year, args.bls_through),
             "treasury": TreasuryAdapter(args.treasury_through),
+            "treasury-bills": TreasuryBillAdapter(args.treasury_bills_through),
             "fred": FredAdapter(os.environ.get("FRED_API_KEY"), native_ids=tuple(args.fred_series),
                                 policy_path=args.fred_policy),
             FedNominalAdapter.collection_id: FedNominalAdapter(),
