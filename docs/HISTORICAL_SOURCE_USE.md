@@ -194,6 +194,29 @@ for retrieval and release procedures.
   separate review.
   [Damodaran's rules on using data and spreadsheets](https://pages.stern.nyu.edu/adamodar/New_Home_Page/guide.html#rules)
 
+### SEC Form N-PORT via ZipLime
+
+The December 12, 2026 assessment covers the ten share classes and
+identified fields in [observed fund histories](OBSERVED_FUND_HISTORIES.md).
+[SEC public filing reuse guidance](https://www.sec.gov/about/webmaster-frequently-asked-questions)
+and the [pinned compilation's](https://huggingface.co/datasets/ZipLime/fund-holdings-nport/tree/a6b31250ffd104ee10b2ec3b7795440bba3bf740)
+[Apache-2.0 license](https://www.apache.org/licenses/LICENSE-2.0)
+support free programmatic retrieval, local retention of the reviewed
+monthly class fields and filing evidence, and private development and
+descriptive research. The filer supplied the performance information.
+This assessment does not presume federal ownership of all incorporated
+material. Attribute the reporting funds, SEC EDGAR, DERA and ZipLime.
+Observe [Hub limits](https://huggingface.co/docs/hub/rate-limits).
+
+Mixed publication files have no reviewed complete native inventory.
+Keep reference records only. Do not retain the bulk bytes, extend this
+assessment to holdings, third-party index levels or other classes, or
+infer a right to republish sponsor material. Sponsor literature informs
+checks and classification only. Future calibration requires a separate
+assessment of the intended inputs, retained parameters and downstream
+use. Public-use fields remain unknown. Recheck terms and scope before
+changing publication, access route, coverage or purpose.
+
 ### Robert J. Shiller's extended U.S. equity evidence
 
 - **Scope and review.** Reviewed December 11, 2026. Shiller's research
@@ -254,8 +277,13 @@ following items remain open for deployment assessment.
 | French research archives | Unresolved | Dartmouth website policy restricts commercial use | Unresolved, including distributed research data or calibrated parameters | Display unresolved. Redistribution restricted by Dartmouth website policy. | Review the exact distribution format and Dartmouth and applicable upstream rights. Retain Fama and French attribution. |
 | Damodaran annual workbook | Unresolved | Site terms bar resale. Other commercial applications are unresolved. | Unresolved, including upstream coverage of derived distribution | Redistribution scope unresolved. Resale prohibited. | Verify original providers for selected columns, proposed disclosures and outputs, and attribution. |
 | Shiller historical workbook | Unresolved | Unresolved | Unresolved, including downstream rights for S&P-dependent series | Unresolved | Verify series-specific rights, workbook coverage and upstream notices before acquisition or broader use. |
+| SEC N-PORT via ZipLime | Unassessed for production or public simulation | Unresolved for the complete input chain | Unresolved for derived display and distributed parameters | Mixed files reference-only. No dataset distribution reviewed. | Check filer and third-party rights, fund and index names, attribution, Apache license and notices, changes and intended output. |
 
 Keep exact release, series, artifact, and methodology references for
 research outcomes and calibrated parameters. Assess those references
 before releasing either data or results publicly. Keep restricted
 external datasets in the operator-controlled local store.
+The [initial collections](HISTORICAL_RESEARCH_COLLECTIONS.md) inherit
+all applicable restrictions. Each member must independently qualify
+for internal research and normalized retention. A reference-only
+manifest conveys no independent right to publish its results.

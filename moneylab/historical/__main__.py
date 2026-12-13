@@ -14,6 +14,7 @@ from .fed_nominal import FedNominalAdapter
 from .fred import FredAdapter
 from .french import FRENCH_SOURCES
 from .government import FRED_SERIES
+from .nport_publication import NPortAdapter, PublicationTransport, REVIEWED_REVISION
 from .refresh import RefreshState, Status, refresh
 from .storage import HistoricalStore, ReleaseReference
 from .transport import HttpTransport
@@ -25,6 +26,7 @@ _INVESTMENT_ADAPTERS = {**FRENCH_SOURCES, "damodaran": DamodaranAdapter()}
 _COLLECTIONS = {
     "bls": BlsAdapter.collection_id, "treasury": TreasuryAdapter.collection_id, "fred": FredAdapter.collection_id,
     "treasury-bills": TreasuryBillAdapter.collection_id,
+    "nport": NPortAdapter.collection_id,
     FedNominalAdapter.collection_id: FedNominalAdapter.collection_id,
     **{key: adapter.collection_id for key, adapter in _INVESTMENT_ADAPTERS.items()},
 }
@@ -56,6 +58,8 @@ def _parser():
     commands.choices["refresh"].add_argument("--bls-through", type=_month_argument, metavar="YYYY-MM")
     commands.choices["refresh"].add_argument("--treasury-through", type=_date_argument, metavar="YYYY-MM-DD")
     commands.choices["refresh"].add_argument("--treasury-bills-through", type=_date_argument, metavar="YYYY-MM-DD")
+    commands.choices["refresh"].add_argument("--nport-revision", default=REVIEWED_REVISION,
+                                             help="reviewed ZipLime publication commit (40 hexadecimal digits)")
     commands.choices["refresh"].add_argument("--fred-policy", type=Path, default=os.environ.get("MONEYLAB_FRED_POLICY"))
     commands.choices["refresh"].add_argument(
         "--fred-series", action="append", default=[], choices=tuple(native for native, _ in FRED_SERIES),
@@ -80,13 +84,15 @@ def main(argv=None):
             "bls": BlsAdapter(os.environ.get("BLS_API_KEY"), args.bls_start_year, args.bls_through),
             "treasury": TreasuryAdapter(args.treasury_through),
             "treasury-bills": TreasuryBillAdapter(args.treasury_bills_through),
+            "nport": NPortAdapter(args.nport_revision),
             "fred": FredAdapter(os.environ.get("FRED_API_KEY"), native_ids=tuple(args.fred_series),
                                 policy_path=args.fred_policy),
             FedNominalAdapter.collection_id: FedNominalAdapter(),
             **_INVESTMENT_ADAPTERS,
         }
         chosen = tuple(adapters.values()) if args.all else tuple(adapters[key] for key in dict.fromkeys(args.source))
-        outcomes = refresh(store, chosen, HttpTransport())
+        transport = PublicationTransport() if any(isinstance(item, NPortAdapter) for item in chosen) else HttpTransport()
+        outcomes = refresh(store, chosen, transport)
         for report in outcomes:
             print(f"{report.collection_id}: {report.status.value}. {report.message}")
             if report.current:
