@@ -101,6 +101,7 @@ CANDIDATES = {item.series_id: item for item in _mappings()}
 
 
 class Universe(str, Enum):
+    REPLAY = "historical_replay"
     CORE = "core"
     LONG = "reduced_long_history"
     TREASURY = "treasury_comparison"
@@ -153,7 +154,10 @@ class CollectionDefinition(CanonicalRecord):
         if len({m.release for m in members}) != len({m.mapping.release_id for m in members}):
             raise HistoricalDataError("select one vintage per source release family")
         slots = {m.mapping.exposure for m in members}
-        if self.universe in (Universe.CORE, Universe.LONG):
+        if self.universe is Universe.REPLAY:
+            if not members or len(slots) != len(members):
+                raise HistoricalDataError("replay requires one series per selected role, without duplicates")
+        elif self.universe in (Universe.CORE, Universe.LONG):
             reduced = {None, "us-equity-broad", "cash", SHORT, INTERMEDIATE}
             required = CORE | {None} if self.universe is Universe.CORE else reduced
             if required != slots or len(slots) != len(members):
