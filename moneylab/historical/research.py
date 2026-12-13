@@ -42,6 +42,8 @@ def describe(panel):
     return {
         "id": manifest.content_id, "definition_id": manifest.definition.content_id,
         "manifest": json.loads(manifest.to_json()), "complete_months": manifest.count,
+        "has_complete_sample": bool(manifest.segments),
+        "unusable_members": [h.series_id for h in manifest.histories if not h.usable_segments],
         "longest_months": months(manifest.longest) if manifest.longest else 0,
         "segments_months": [months(p) for p in manifest.segments],
         "windows_by_years": {str(year): manifest.windows(year) for year in HORIZONS},
@@ -101,7 +103,7 @@ def main(argv=None):
         else:
             for panel in panels:
                 m = panel.manifest
-                print(m.definition.revision.id, m.content_id, m.count, "complete months",
+                print(m.definition.revision.id, m.content_id, m.count, "complete months" if m.count else "common months (incomplete)",
                       "segment lengths", [months(s) for s in m.segments],
                       "windows by years", {year: m.windows(year) for year in HORIZONS})
         return 0

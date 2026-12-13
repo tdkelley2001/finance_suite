@@ -318,3 +318,5 @@ supply net-of-expense candidates. The Treasury and bill funds provide
 monthly checks against the reconstructed portfolios and the retained
 French RF evidence. Keep class, cost, calendar and lineage distinctions
 when assembling research samples.
+The [research collection guide](HISTORICAL_RESEARCH_COLLECTIONS.md)
+records the exact primary selections, alternatives and complete windows.

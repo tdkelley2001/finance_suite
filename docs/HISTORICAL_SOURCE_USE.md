@@ -283,3 +283,7 @@ Keep exact release, series, artifact, and methodology references for
 research outcomes and calibrated parameters. Assess those references
 before releasing either data or results publicly. Keep restricted
 external datasets in the operator-controlled local store.
+The [initial collections](HISTORICAL_RESEARCH_COLLECTIONS.md) inherit
+all applicable restrictions. Each member must independently qualify
+for internal research and normalized retention. A reference-only
+manifest conveys no independent right to publish its results.

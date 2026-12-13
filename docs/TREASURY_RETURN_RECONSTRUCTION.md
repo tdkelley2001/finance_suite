@@ -336,6 +336,6 @@ returns are separate evidence. [Treasury bill reconstruction](TREASURY_BILL_RECO
 M04D1B2C [compares all four grids with VGSH, VGIT and VGLT](OBSERVED_FUND_HISTORIES.md#offline-comparisons)
 over 81 months. The comparison checks constituent durations and curve
 lags while keeping distinct holdings, weighting, costs and sampling
-conventions. M04D1B3 and M04D2 should preserve
-contiguous usable segments, the exact reconstruction and source releases,
-and the retrospective lineage when selecting series for further research.
+conventions. The [monthly research collections](HISTORICAL_RESEARCH_COLLECTIONS.md)
+retain the exact reconstruction and source releases, valuation
+conventions, unsupported periods and contiguous segments.
