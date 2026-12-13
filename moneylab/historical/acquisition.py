@@ -12,7 +12,7 @@ from moneylab.domain.values import Revision
 
 from ._records import HistoricalDataError, public_url
 from .provenance import (
-    AcquisitionMethod, ArtifactFormat, DataUse, RawRetention, ScopedRawArtifact, SourceDefinition, SourceSeries,
+    AcquisitionMethod, ArtifactFormat, DataUse, RawArtifact, RawRetention, ScopedRawArtifact, SourceDefinition, SourceSeries,
     assess_findings, assess_raw_retention, permission_findings,
 )
 from .series import NormalizedSeries, Unit
@@ -49,8 +49,13 @@ class Transport(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ArtifactPayload:
-    artifact: ScopedRawArtifact
+    artifact: RawArtifact
     data: bytes | None = field(repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.artifact, ScopedRawArtifact) and (
+                self.artifact.retention is not RawRetention.REFERENCE_ONLY or self.data is not None):
+            raise AcquisitionError("mixed artifacts without a complete native inventory require reference-only capture")
 
 
 @dataclass(frozen=True, slots=True)
