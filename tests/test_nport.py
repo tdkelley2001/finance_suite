@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 from urllib.request import Request
 
 import pyarrow as pa
@@ -16,14 +15,14 @@ import pyarrow.parquet as pq
 
 from moneylab.historical._records import HistoricalDataError
 from moneylab.historical.acquisition import AcquisitionError, AcquisitionSkipped, ArtifactPayload
-from moneylab.historical.funds import BY_TICKER, FUNDS
-from moneylab.historical.nport import quarter_fields, select_evidence
+from moneylab.historical.funds import BY_TICKER, FUNDS, select_evidence
+from moneylab.historical.nport import quarter_fields
 from moneylab.historical.nport_publication import (
     API, HUB, REVIEWED_REVISION, SLUG, SOURCE, NPortAdapter, _PartitionRedirect, _file_list, _read_fields,
 )
 from moneylab.historical.provenance import DataUse, PermissionStatus, RawRetention, ScopedRawArtifact
 from moneylab.historical.refresh import RefreshState, Status, refresh
-from moneylab.historical.revisions import Change
+from moneylab.historical.revisions import Change, compare
 from moneylab.historical.series import (
     CostBasis, Distributions, FiledReturnObservation, Measurement, MissingReason, Quality, Unit,
 )
@@ -153,7 +152,7 @@ class NPortEvidenceTests(unittest.TestCase):
         for fields in ([original, original], [original, other], [original, replace(other, report_on=date(2020, 2, 29))],
                        [original, amended, replace(amended, accession="another", reported_percent=None)],
                        [amended, replace(original, report_on=date(2020, 2, 29))]):
-            with self.assertRaises(AcquisitionError):
+            with self.assertRaises(HistoricalDataError):
                 select_evidence(fields)
 
     def test_reviewed_bill_fund_alias_retains_its_class_and_exact_label(self):
@@ -166,6 +165,26 @@ class NPortEvidenceTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
+    def test_recheck_detects_new_filing_even_when_dates_and_values_match(self):
+        from moneylab.domain.values import Revision
+        from moneylab.historical.releases import DatasetRelease, LoadedDataset
+
+        candidate = NPortAdapter().acquire(Publication(), acquired_at=STAMP, as_of=TODAY)
+        series = next(item for item in candidate.series if item.definition.revision.id == BND.key)
+        release = DatasetRelease(Revision("test", "1"), STAMP, (series.reference,), candidate.sources)
+        original = LoadedDataset(release, (series,))
+        first, *others = series.observations
+        updated = replace(first, filings=(replace(first.filings[0], accession="0000000002-19-000123"),))
+        changed = replace(series, observations=(updated, *others))
+        diff, = compare(original, replace(candidate, series=(changed,)))
+        self.assertEqual(diff.categories, (Change.METADATA,))
+        self.assertEqual(len(diff.observations), 1)
+        self.assertEqual(diff.observations[0].previous, diff.observations[0].candidate)
+        for change in (dict(reported_name="Wrong class"), dict(month_index=2), dict(form="NPORT-OTHER")):
+            row = replace(first, filings=(replace(first.filings[0], **change),))
+            with self.assertRaises(HistoricalDataError):
+                BND.require_series(replace(series, observations=(row, *others)))
+
     def test_rejects_malformed_and_unsupported_parquet_before_use(self):
         header, rows = fixture()
         for bad in (b"ordinary text", b"PAR1" + b"x" * 100 + b"PAR1", encode([header]),
@@ -178,7 +197,9 @@ class PublicationTests(unittest.TestCase):
         source = f"{HUB}/resolve/{REVIEWED_REVISION}/data/returns/kind=2020q1/part-00000.parquet"
         target = "https://us.aws.cdn.hf.co/part?signature=private"
         handler = _PartitionRedirect()
-        redirect = lambda start, end: handler.redirect_request(Request(start), None, 302, "found", {}, end)
+        def redirect(start, end):
+            return handler.redirect_request(Request(start), None, 302, "found", {}, end)
+
         self.assertEqual(redirect(source, target).full_url, target)
         for a, b in ((source, "http://us.aws.cdn.hf.co/"), (source, target.replace(".co/", ".co.example/")),
                      (target, target), (API + REVIEWED_REVISION, target), ("https://example.org", target)):
@@ -195,7 +216,7 @@ class PublicationTests(unittest.TestCase):
         inventory = transport.inventory
         for change in (dict(gated=True), dict(cardData={}), dict(id="other"), dict(sha="0"*40),
                        dict(siblings=inventory["siblings"][1:]), dict(siblings=inventory["siblings"]*2),
-                       dict(siblings=inventory["siblings"][:-2])):
+                       dict(siblings=inventory["siblings"][:-2]), dict(lastModified="2026-06-01T00:00:00Z")):
             with self.assertRaises(AcquisitionError):
                 _file_list(json.dumps({**inventory, **change}).encode(), REVIEWED_REVISION, TODAY)
 

@@ -53,8 +53,8 @@ class ArtifactPayload:
     data: bytes | None = field(repr=False)
 
     def __post_init__(self):
-        if not isinstance(self.artifact, ScopedRawArtifact) and (
-                self.artifact.retention is not RawRetention.REFERENCE_ONLY or self.data is not None):
+        if not isinstance(self.artifact, RawArtifact) or (not isinstance(self.artifact, ScopedRawArtifact) and (
+                self.artifact.retention is not RawRetention.REFERENCE_ONLY or self.data is not None)):
             raise AcquisitionError("mixed artifacts without a complete native inventory require reference-only capture")
 
 

@@ -1,6 +1,5 @@
 """Validate SEC N-PORT B.5.a fields, match reported classes and resolve filing evidence."""
 
-from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Context, Decimal, localcontext
 from math import isfinite
@@ -9,8 +8,9 @@ import re
 from moneylab._calendar import month_boundary
 from moneylab.domain.values import Revision
 
+from ._records import HistoricalDataError
 from .acquisition import AcquisitionError
-from .funds import BY_CLASS, BY_SERIES, CONVENTIONS, METHODOLOGY
+from .funds import BY_CLASS, BY_SERIES, CONVENTIONS, METHODOLOGY, select_evidence
 from .series import (
     FiledReturnObservation, Frequency, Measurement, MissingReason, Normalization, NormalizedSeries, Period,
     Quality, ReturnFiling, SeriesDefinition, Timing, Unit,
@@ -20,14 +20,10 @@ from .series import (
 _DAY = timedelta(days=1)
 
 
-def _name(value):
-    return " ".join(value.casefold().replace("®", "(r)").split()) if isinstance(value, str) else ""
-
-
 def _filing(row, quarter, as_of):
     series = row["series_id"]
     fund = BY_SERIES.get(series)
-    if not fund or fund.cik != row["registrant_cik"] or _name(row["series_name"]) not in map(_name, fund.names):
+    if not fund or fund.cik != row["registrant_cik"] or not fund.accepts_name(row["series_name"]):
         raise AcquisitionError(f"N-PORT {quarter} has an unreviewed registrant, series or fund name")
     accession, form = row["accession_number"], row["form_type"]
     report, filed = row["report_date"], row["filed_date"]
@@ -35,9 +31,9 @@ def _filing(row, quarter, as_of):
             or form not in ("NPORT-P", "NPORT-P/A") or row["is_amendment"] is not (form == "NPORT-P/A")):
         raise AcquisitionError(f"N-PORT {quarter} has an invalid accession, form or amendment flag")
     if (type(report) is not date or type(filed) is not date or not date(2019, 1, 1) <= report <= filed <= as_of
-            or row["source_quarter"] != quarter or report != month_boundary(report, 1) - _DAY):
+            or row["source_quarter"] != quarter or f"{filed.year}q{(filed.month + 2) // 3}" != quarter
+            or report != month_boundary(report, 1) - _DAY):
         raise AcquisitionError(f"N-PORT {quarter} has invalid filing or reporting dates")
-    return fund
 
 
 def _field(row, filing, quarter, metadata_file, returns_file):
@@ -64,7 +60,7 @@ def quarter_fields(filings, returns, quarter, as_of, metadata_file, returns_file
     """Require both directions of the accession join, including all reported months of the selected class."""
     headers, seen = {}, {}
     for row in filings:
-        fund = _filing(row, quarter, as_of)
+        _filing(row, quarter, as_of)
         key = row["accession_number"]
         if key in headers:
             raise AcquisitionError("duplicate N-PORT filing header")
@@ -91,38 +87,15 @@ def quarter_fields(filings, returns, quarter, as_of, metadata_file, returns_file
     return results
 
 
-def select_evidence(fields):
-    """An explicit amendment supersedes the same report only. Other windows must agree."""
-    reports = defaultdict(list)
-    for field in fields:
-        reports[field.report_on].append(field)
-    if len({field.accession for field in fields}) != len(fields):
-        raise AcquisitionError("duplicated N-PORT accession for one class-month")
-    candidates = []
-    for group in reports.values():
-        changes = [field for field in group if field.form == "NPORT-P/A"]
-        original = [field for field in group if field.form == "NPORT-P"]
-        if changes:
-            last = max(field.filed_on for field in changes)
-            if any(item.filed_on > last for item in original):
-                raise AcquisitionError("N-PORT original postdates its amendment")
-            candidates.extend(item for item in changes if item.filed_on == last)
-        else:
-            candidates.extend(original)
-    if not candidates or len({item.reported_percent for item in candidates}) != 1:
-        raise AcquisitionError("conflicting N-PORT filings or overlapping returns require review")
-    # Earliest corroborating disclosure, with accession as a stable tie-break for equal values.
-    ordered = lambda row: (row.filed_on, row.accession)
-    chosen = min(candidates, key=ordered)
-    return (chosen, *sorted((item for item in fields if item != chosen), key=ordered))
-
-
 def normalize_fund(fund, native, records, artifacts):
     """Convert one exact class. Unsupported and missing source fields never become zero."""
     rows = []
     files = {item.name: item for item in artifacts}
     for end, fields in sorted(records.items()):
-        evidence = select_evidence(fields)
+        try:
+            evidence = select_evidence(fields)
+        except HistoricalDataError as exc:
+            raise AcquisitionError(f"{fund.ticker} {end} {exc}") from exc
         selected = evidence[0]
         start = end.replace(day=1)
         value, quality, missing = None, None, None
@@ -149,4 +122,6 @@ def normalize_fund(fund, native, records, artifacts):
         "Retrospective SEC N-PORT B.5.a monthly performance. One-time loads and redemption fees can be omitted. "
         "Exchange prices, investor brokerage, advisory charges and investor-specific taxes are outside this series.",
     )
-    return NormalizedSeries(definition, tuple(rows), Normalization(METHODOLOGY), tuple(artifacts))
+    series = NormalizedSeries(definition, tuple(rows), Normalization(METHODOLOGY), tuple(artifacts))
+    fund.require_series(series)
+    return series

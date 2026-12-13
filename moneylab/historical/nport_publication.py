@@ -1,5 +1,6 @@
 """Bounded retrieval of the licensed ZipLime compilation of SEC N-PORT filings and returns."""
 
+from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -15,7 +16,7 @@ from .acquisition import (
     AcquisitionError, AcquisitionSkipped, ArtifactPayload, Candidate, RecheckedWindow, RequestPlan,
     check_acquisition, json_object,
 )
-from .funds import BY_CLASS, BY_SERIES, COLLECTION, FUNDS, METHODOLOGY
+from .funds import BY_CLASS, BY_SERIES, COLLECTION, FUNDS, METHODOLOGY, SOURCE_REVISION
 from .nport import normalize_fund, quarter_fields
 from .provenance import (
     AcquisitionMethod, ArtifactFormat, DataUse, PermissionPolicy, PermissionStatus, RawArtifact, RawRetention,
@@ -33,7 +34,7 @@ _METHOD = AcquisitionMethod.PROGRAMMATIC_DOWNLOAD
 _REVIEW = date(2026, 12, 12)
 _REVIEWER = Revision("moneylab-fund-research-assessment", "1")
 SOURCE = SourceDefinition(
-    Revision("sec-nport-via-ziplime", "1"), "SEC EDGAR registrants, compiled by SEC DERA and ZipLime",
+    SOURCE_REVISION, "SEC EDGAR registrants, compiled by SEC DERA and ZipLime",
     "Public Form N-PORT monthly share-class returns via the ZipLime Parquet publication",
     (AcquisitionMethod.PUBLIC_API, _METHOD), official_url=HUB,
     documentation_url="https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets",
@@ -103,12 +104,15 @@ def _file_list(data, revision, as_of):
                 or entry["size"] != lfs.get("size")):
             raise AcquisitionError("unexpected N-PORT partition, digest or byte count")
         files[match.groups()] = (path, entry["size"], lfs["sha256"])
-    quarters = sorted({q for kind, q in files})
-    expected = [f"{year}q{number}" for year in range(2019, min(as_of.year, 2027) + 1)
-                for number in range(1, 5) if "2019q4" <= f"{year}q{number}" <= quarters[-1]] if quarters else []
-    if (not quarters or quarters[-1] < "2026q3" or quarters[-1] > "2027q3" or quarters != expected
-            or len(files) != 2 * len(quarters)):
-        raise AcquisitionError("need complete paired N-PORT quarters from 2019Q4 through the reviewed reporting regime")
+    quarters = sorted({q for _, q in files})
+    if not quarters or not "2026q3" <= quarters[-1] <= "2027q3":
+        raise AcquisitionError("unsupported N-PORT reporting regime or incomplete reviewed history")
+    year, month = int(quarters[-1][:4]), 3 * int(quarters[-1][-1])
+    expected = [f"{y}q{q}" for y in range(2019, year + 1) for q in range(1, 5)
+                if "2019q4" <= f"{y}q{q}" <= quarters[-1]]
+    if (vintage < date(year, month, monthrange(year, month)[1])
+            or quarters != expected or len(files) != 2 * len(quarters)):
+        raise AcquisitionError("need complete paired N-PORT quarters starting at 2019Q4")
     return vintage, quarters, files
 
 
@@ -197,7 +201,10 @@ class NPortAdapter:
                     raise AcquisitionError(f"{label} differs from the pinned publication")
                 pair.append(_reference(self.source, data, label, url, acquired_at, vintage))
                 tables.append(_read_fields(data, kind))
-            for fund, end, evidence in quarter_fields(*tables, quarter, vintage, pair[0].name, pair[1].name):
+            fields = quarter_fields(*tables, quarter, vintage, pair[0].name, pair[1].name)
+            if not fields:
+                raise AcquisitionError(f"no reviewed class evidence in {quarter}")
+            for fund, end, evidence in fields:
                 artifacts[fund].update(pair)
                 records[fund][end].append(evidence)
 
