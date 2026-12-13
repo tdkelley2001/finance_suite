@@ -6,6 +6,8 @@ class, with its realized costs, mandate and valuation convention. Existing
 French, Board, Treasury and bill histories remain separate. This is
 retrospective evidence for personal research. See the
 [source-use register](HISTORICAL_SOURCE_USE.md#sec-form-n-port-via-ziplime).
+The [monthly collection guide](HISTORICAL_RESEARCH_COLLECTIONS.md)
+shows how these classes align with the exact longer histories.
 
 ## Source selection
 

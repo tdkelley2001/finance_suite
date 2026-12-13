@@ -309,9 +309,8 @@ on 84 and 72 common months respectively.
 The added bill methods leave the accepted financial, fixed-income and
 Treasury coupon-bond numerical conventions intact.
 
-Future historical research collections should preserve the distinction
-between reference quotations, hypothetical accrual, contractual held
-returns, published French RF and actual cash fund performance. Preserve
-each exact local release and missing-period segment when assembling
-research inputs. A held contract's carrying value omits interim
+The [cash comparison collections](HISTORICAL_RESEARCH_COLLECTIONS.md)
+distinguish hypothetical accrual, contractual held returns, published
+French RF and actual bill fund performance. Reference quotations remain
+inputs to reconstruction. A held contract's carrying value omits interim
 mark-to-market changes reflected in an ETF's NAV.
