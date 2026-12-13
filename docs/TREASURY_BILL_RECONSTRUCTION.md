@@ -303,8 +303,9 @@ exact normalized releases. Independent tests cover discount pricing,
 day-count conversion, flat and changing rates, overnight accrual,
 negative contract returns, settlement and reinvestment, monthly cash
 state and wealth reconciliation. The benchmark checks empirical
-reasonableness for one related published return stream. Market-valued
-bill fund representativeness requires subsequent observed fund validation.
+reasonableness for one related published return stream. M04D1B2C
+[compares BIL and SGOV with all six strategies and French RF](OBSERVED_FUND_HISTORIES.md#offline-comparisons)
+on 84 and 72 common months respectively.
 The added bill methods leave the accepted financial, fixed-income and
 Treasury coupon-bond numerical conventions intact.
 
@@ -312,5 +313,5 @@ Future historical research collections should preserve the distinction
 between reference quotations, hypothetical accrual, contractual held
 returns, published French RF and actual cash fund performance. Preserve
 each exact local release and missing-period segment when assembling
-research inputs. Actual fund comparisons should consider valuation
-method, holdings, duration, turnover, settlement and expenses.
+research inputs. A held contract's carrying value omits interim
+mark-to-market changes reflected in an ETF's NAV.

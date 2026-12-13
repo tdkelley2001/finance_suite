@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from enum import Enum
 
 from moneylab._calendar import month_boundary
@@ -282,6 +282,56 @@ class CurveParameterObservation(Observation):
     def _validate_decimal(self):
         require_historical_decimal(self.value, fractional_places=48)
 
+
+@dataclass(frozen=True, slots=True)
+class ReturnFiling:
+    """One published monthly field, including corroborating or superseded evidence."""
+
+    accession: str
+    form: str
+    reported_name: str
+    report_on: date
+    filed_on: date
+    month_index: int
+    reported_percent: Decimal | None
+    metadata_file: str
+    returns_file: str
+
+    def __post_init__(self):
+        for value in (self.accession, self.form, self.reported_name, self.metadata_file, self.returns_file):
+            identifier(value)
+        calendar_date(self.report_on)
+        calendar_date(self.filed_on)
+        if self.filed_on < self.report_on or type(self.month_index) is not int or self.month_index < 1:
+            raise HistoricalDataError("inconsistent filing dates or field position")
+        if self.reported_percent is not None:
+            require_historical_decimal(self.reported_percent)
+            if self.reported_percent < -100:
+                raise HistoricalDataError("filed investment return below -100%")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FiledReturnObservation(Observation):
+    """The first filing is selected. Logical filenames resolve within this exact series."""
+
+    filings: tuple[ReturnFiling, ...]
+
+    def __post_init__(self):
+        Observation.__post_init__(self)
+        if (type(self.filings) is not tuple or not self.filings
+                or any(not isinstance(row, ReturnFiling) for row in self.filings)
+                or len({row.accession for row in self.filings}) != len(self.filings)):
+            raise HistoricalDataError("expected distinct filing evidence")
+        chosen = self.filings[0]
+        if (self.vintage_on != chosen.filed_on or self.artifact_content_id is None
+                or any(row.report_on < self.period.start_on for row in self.filings)):
+            raise HistoricalDataError("filed return dates or artifact disagree with its evidence")
+        with localcontext(Context(prec=60)):
+            expected = chosen.reported_percent.scaleb(-2) if chosen.reported_percent is not None else None
+        if self.value != expected and self.missing is not MissingReason.UNAVAILABLE:
+            raise HistoricalDataError("normalized return differs from selected filing")
+
+
 class DateAnchor(str, Enum):
     START = "first_day"
     END = "last_day"
@@ -383,7 +433,7 @@ def validate_observation(definition: SeriesDefinition, item: Observation) -> Non
 @dataclass(frozen=True, slots=True)
 class NormalizedSeries(CanonicalRecord):
     definition: SeriesDefinition
-    observations: tuple[Observation | CurveParameterObservation, ...]
+    observations: tuple[Observation | CurveParameterObservation | FiledReturnObservation, ...]
     normalization: Normalization
     artifacts: tuple[ScopedRawArtifact | RawArtifact, ...] = ()
     limitations: str = ""
@@ -411,9 +461,17 @@ class NormalizedSeries(CanonicalRecord):
                                 or not any(item.format is ArtifactFormat.CSV for item in artifacts)):
             raise HistoricalDataError("CSV normalization requires its artifact and matching target unit")
         ids = {item.content_id for item in artifacts}
+        by_name = {item.name: item.content_id for item in artifacts}
         observations = distinct_records(self.observations, Observation, key=lambda item: item.period)
         for item in observations:
             validate_observation(self.definition, item)
+            if isinstance(item, FiledReturnObservation):
+                if (self.definition.measurement is not Measurement.TOTAL_RETURN
+                        or self.definition.frequency is not Frequency.MONTHLY or self.definition.unit is not Unit.FRACTION
+                        or len(by_name) != len(ids)
+                        or any(f.metadata_file not in by_name or f.returns_file not in by_name for f in item.filings)
+                        or by_name[item.filings[0].returns_file] != item.artifact_content_id):
+                    raise HistoricalDataError("filed total return requires exact monthly evidence and artifacts")
             if item.artifact_content_id is not None and item.artifact_content_id not in ids:
                 raise HistoricalDataError("observation artifact must be included in the normalized series")
         object.__setattr__(self, "artifacts", artifacts)
