@@ -10,7 +10,7 @@ from moneylab.domain.values import Revision
 
 from ._records import HistoricalDataError
 from .acquisition import AcquisitionError
-from .funds import BY_CLASS, BY_SERIES, CONVENTIONS, METHODOLOGY, select_evidence
+from .funds import BY_CLASS, BY_SERIES, CONVENTIONS, METHODOLOGY, publication_quarter_matches, select_evidence
 from .series import (
     FiledReturnObservation, Frequency, Measurement, MissingReason, Normalization, NormalizedSeries, Period,
     Quality, ReturnFiling, SeriesDefinition, Timing, Unit,
@@ -31,7 +31,7 @@ def _filing(row, quarter, as_of):
             or form not in ("NPORT-P", "NPORT-P/A") or row["is_amendment"] is not (form == "NPORT-P/A")):
         raise AcquisitionError(f"N-PORT {quarter} has an invalid accession, form or amendment flag")
     if (type(report) is not date or type(filed) is not date or not date(2019, 1, 1) <= report <= filed <= as_of
-            or row["source_quarter"] != quarter or f"{filed.year}q{(filed.month + 2) // 3}" != quarter
+            or row["source_quarter"] != quarter or not publication_quarter_matches(filed, quarter)
             or report != month_boundary(report, 1) - _DAY):
         raise AcquisitionError(f"N-PORT {quarter} has invalid filing or reporting dates")
 

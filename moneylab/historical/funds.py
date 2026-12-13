@@ -27,6 +27,19 @@ def _name(value):
     return " ".join(value.casefold().replace("®", "(r)").split()) if isinstance(value, str) else ""
 
 
+def publication_quarter_matches(filed_on, quarter):
+    """SEC can put late filings from the final business day in the next posting."""
+    if f"{filed_on.year}q{(filed_on.month + 2) // 3}" == quarter:
+        return True
+    if filed_on.month not in (3, 6, 9, 12):
+        return False
+    following = month_boundary(filed_on, 1)
+    last_weekday = following - DAY
+    while last_weekday.weekday() >= 5:
+        last_weekday -= DAY
+    return filed_on == last_weekday and quarter == f"{following.year}q{(following.month + 2) // 3}"
+
+
 def select_evidence(fields):
     """An explicit amendment supersedes the same report only. Other windows must agree."""
     reports = defaultdict(list)
@@ -38,6 +51,8 @@ def select_evidence(fields):
     for group in reports.values():
         changes = [field for field in group if field.form == "NPORT-P/A"]
         original = [field for field in group if field.form == "NPORT-P"]
+        if len(changes) + len(original) != len(group):
+            raise HistoricalDataError("unrecognized N-PORT filing type")
         if changes:
             last = max(field.filed_on for field in changes)
             if any(item.filed_on > last for item in original):
@@ -98,8 +113,9 @@ class Fund:
                     or row.filings != select_evidence(row.filings)):
                 raise HistoricalDataError(f"expected selected filing evidence for {self.ticker}")
             for field in row.filings:
-                quarter = f"{field.filed_on.year}q{(field.filed_on.month + 2) // 3}"
-                if (field.form not in ("NPORT-P", "NPORT-P/A") or not self.accepts_name(field.reported_name)
+                quarter = field.metadata_file[:6]
+                if (not publication_quarter_matches(field.filed_on, quarter)
+                        or not self.accepts_name(field.reported_name)
                         or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", field.accession)
                         or field.month_index not in (1, 2, 3)
                         or field.report_on != month_boundary(row.period.start_on, 4 - field.month_index) - DAY

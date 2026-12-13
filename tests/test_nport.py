@@ -108,6 +108,18 @@ class NPortEvidenceTests(unittest.TestCase):
         self.assertEqual(fields[0][2].filed_on, date(2020, 5, 16))
         self.assertEqual(fields[0][2].report_on, date(2020, 3, 31))
 
+    def test_late_quarter_publication_does_not_shift_returns(self):
+        header, rows = fixture(quarter="2023q2")
+        # 2023-12-31 was Sunday. Friday's late filings can land in 2024Q1.
+        def posted(day):
+            changes = dict(filed_date=day, source_quarter="2024q1")
+            return quarter_fields([dict(header, **changes)], [dict(row, **changes) for row in rows],
+                                  "2024q1", TODAY, "2024q1-filings.parquet", "2024q1-returns.parquet")
+
+        self.assertEqual(posted(date(2023, 12, 29))[-1][1], date(2023, 3, 31))
+        with self.assertRaises(AcquisitionError):
+            posted(date(2023, 12, 28))
+
     def test_unreviewed_identity_schema_and_malformed_filing_dates_fail(self):
         header, rows = fixture()
         for key, value in (("registrant_cik", "0001100663"), ("series_id", "S000000000"),

@@ -312,9 +312,9 @@ returns with the retained French RF benchmark.
 [Treasury reconstruction](TREASURY_RETURN_RECONSTRUCTION.md)
 · [Treasury bill and cash returns](TREASURY_BILL_RECONSTRUCTION.md)
 
-M04D1B2C should assess SEC Form N-PORT and other permitted fund histories
-at the series and share-class level. Validate reported periods, return
-definitions, distributions and expenses. Compare overlapping observed
-returns with the academic series while retaining their distinct coverage,
-construction and exact lineage. Research collection, historical replay
-and calibration have separate methodology reviews.
+M04D1B2C adds [ten observed ETF classes](OBSERVED_FUND_HISTORIES.md)
+from SEC N-PORT via a fixed publication. Corporate and aggregate funds
+supply net-of-expense candidates. The Treasury and bill funds provide
+monthly checks against the reconstructed portfolios and the retained
+French RF evidence. Keep class, cost, calendar and lineage distinctions
+when assembling research samples.
