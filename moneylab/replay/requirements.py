@@ -112,7 +112,7 @@ class ReplayPlan(CanonicalRecord):
         def require(series, role):
             if links.setdefault(series, role) != role:
                 raise ValueError(f"conflicting exposure mappings for {series}")
-            if role == INFLATION:
+            if series == INFLATION or role == INFLATION:
                 raise ValueError("an investment cannot bind to inflation")
 
         def inspect(key, treatment):
