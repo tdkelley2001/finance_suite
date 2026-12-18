@@ -277,7 +277,7 @@ raise SystemExit(result)
         self.assertEqual(reopen(self.stores, self.output, [m.content_id])[0].manifest, m)
 
 
-def save_cpi(store):
+def save_cpi(store, *, values=None):
     publisher = source("bls-cpi", permissions=ALLOW)
     native = SourceSeries(publisher.revision, "CUUR0000SA0")
     evidence = artifact(b"CPI", origin=publisher, source_series=(native,), acquired_at=STAMP)
@@ -287,7 +287,8 @@ def save_cpi(store):
         Adjustments(Seasonality.UNADJUSTED, PriceBasis.NOMINAL),
     )
     observations = tuple(Observation(definition.revision.id, period_containing(day, Frequency.MONTHLY),
-                                     D(100 + i), quality=Quality.OBSERVED, artifact_content_id=evidence.content_id)
+                                     D(100 + i if values is None else values[i]), quality=Quality.OBSERVED,
+                                     artifact_content_id=evidence.content_id)
                          for i, day in enumerate(DATES[:12]))
     levels = NormalizedSeries(definition, observations, Normalization(Revision("test", "1")), (evidence,))
     inflation = derive_index_changes(levels, Revision("bls-cpi-inflation-unadjusted", "1"),

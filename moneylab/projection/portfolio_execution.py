@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from decimal import localcontext
 from itertools import repeat
 
@@ -9,6 +10,7 @@ from moneylab._calendar import month_boundary
 from moneylab.configuration.models import PositionGrowth
 from moneylab.configuration.snapshot import ResolvedAnalysis
 from moneylab.domain.profile import Liability
+from moneylab.domain.values import Revision, distinct_ids
 from moneylab.economics import EconomicPath, EconomicPathError, SeriesKind
 from moneylab.economics.rates import CALCULATION_CONTEXT, ONE, monthly_effective_rate
 from moneylab.investment.inputs import OpeningBasis, ResolvedInvestmentInputs
@@ -90,12 +92,22 @@ def _other_growth(snapshot, positions, investments, path, exposures):
     return tuple(by_id[key] for key in sorted(by_id))
 
 
+@dataclass(frozen=True, slots=True)
+class IndexedPortfolioReference(PortfolioExecutionReference):
+    real_activities: tuple[str, ...] = ()
+    index_method: Revision = Revision("opening-purchasing-power-activities", "1")
+
+
 def project_portfolio(
     snapshot: ResolvedAnalysis, investments: ResolvedInvestmentInputs, *,
     path: EconomicPath | None = None, exposures: Iterable[PositionExposure] = (),
+    real_activities: Iterable[str] = (),
 ) -> PortfolioProjectionResult:
     """Project one portfolio using its linked financial snapshot and realized path."""
     validate_investment_sources(investments, snapshot, path=path)
+    indexed = distinct_ids(real_activities)
+    if indexed and path is None:
+        raise ValueError("indexed activities require a realized inflation path")
     account_ids = {item.account_id for item in investments.accounts}
     detailed = frozenset(item.account_id for item in investments.accounts if item.mode is InvestmentMode.DETAILED)
     prepared = prepare(snapshot, methodology=PORTFOLIO_METHODOLOGY, detailed_accounts=detailed)
@@ -124,11 +136,14 @@ def project_portfolio(
             snapshot, prepared, conditions, methodology=PORTFOLIO_METHODOLOGY,
             has_inflation=inflation_series is not None or annual_inflation is not None,
             annual_inflation=annual_inflation, position_growth=growth, investment=investment,
+            real_activities=indexed,
         )
-    execution = PortfolioExecutionReference(
+    reference_type = IndexedPortfolioReference if indexed else PortfolioExecutionReference
+    execution = reference_type(
         snapshot.content_id, snapshot.schema_version, investments.content_id, investments.schema_version,
         investments.economic_path_content_id, investments.economic_path_schema_version,
         None if path is None else path.metadata.methodology, others,
+        **({"real_activities": indexed} if indexed else {}),
     )
     return PortfolioProjectionResult(financial, execution, investment.opening, tuple(investment.months))
 

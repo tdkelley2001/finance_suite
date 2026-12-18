@@ -131,3 +131,113 @@ each possible start. All 42 counts matched. First and last eligible paths
 at each horizon matched every corresponding original Decimal and survived
 JSON round trips. Verification and these checks took 52.10 seconds locally
 with socket access blocked. All nine prior manifests reopened identically.
+
+## Financial execution
+
+Call `replay(plan, history, window, unknown_costs=choices)` from
+`moneylab.replay.execution`. Each call binds an independent copy of
+the effective opening inputs and runs the existing [monthly financial](DETERMINISTIC_MONTHLY_PROJECTION.md)
+or [portfolio](PORTFOLIO_PROJECTION.md) driver. Preserve the private
+ReplayPlan, exact manifest, PathSource, cost decisions and methodology
+versions. The execution reference links them to the realized path and
+financial execution hashes. A fresh run starts with original nominal
+dollars and no previous window's state. The same window can serve another
+compatible plan with the same dates, roles and horizon.
+
+### Spending, valuation and fees
+
+The existing financial contract treats recurring amounts as nominal.
+An optional tuple of explicit `real_activities` IDs now designates
+in-scope external income or spending in opening dollars. The shared
+month executor selects any scheduled replacement first, then multiplies
+by the **opening** index and rounds once to the eight-place money grid.
+All scheduled replacements of an indexed instruction use opening dollars.
+This also determines the requested debit on a failed attempt. Every
+other posting, including debt servicing, retains its nominal convention.
+Ordinary calls preserve their original execution references. Indexed calls
+add IDs and the opening-purchasing-power methodology to the reference.
+
+The index begins at one and compounds signed CPI changes without a floor.
+Apply nominal returns once. Divide closing wealth or individual balances
+by the **closing** index for real reporting. Spending of $2,000 at 1%
+first-month inflation uses $2,000 then $2,020. Explicit planned real
+changes thus combine multiplicatively with inflation. There is no new
+real growth scheduler or category escalation model.
+
+- Gross returns use the configured fund expense. A net observed fund
+  retains its embedded cost and yields no additional fund expense even
+  for a different product. Treat the class as a proxy unless independently
+  established otherwise. No current expense ratio is added back.
+- Supply exactly one `UnknownExpense.APPLY` or `UnknownExpense.OMIT` per
+  required unknown-cost role, even if the configured charge is zero.
+  APPLY uses the configured implementation expense without reclassifying
+  the underlying return. Outside positions and aggregate returns have no
+  separate fund charge in the accepted model. A composite with conflicting
+  cost decisions and a nonzero fee requires separate modeled sleeves.
+- The ledger charges each fund after returns, then advisory fees at the
+  account level using the existing effective monthly convention. Per-sleeve
+  decisions repeat the account fee for traceability. Do not sum those rates.
+  Contribution and withdrawal allocations, calendar and threshold triggers,
+  drift and funding restrictions remain in the existing engine.
+- Unreachable empty sleeves or positions remain visible in the complete
+  financial catalog. A static, zero-value treatment on the execution copy
+  keeps them out of the historical sample. No historical observation is
+  imputed. A funded closing balance in any such position fails reconciliation.
+
+### Stops and evidence
+
+Account or custom-sleeve funding deficits stop the entire attempted
+month. Inspect `run.projection.termination` for affected accounts, planned
+debits and amounts. Sleeve issues identify a sleeve in the diagnostic.
+`run.stopped_on` gives the financial and historical attempted months.
+`run.last` is always committed, and `run.terminal` exists only on completion.
+A debt servicing or policy stop is separately unresolved. Technical
+exceptions propagate from an individual replay. Funding does not establish
+solvency, investment depletion or a decision on a financial objective.
+
+### Synthetic financial demonstrations
+
+Run `python -m examples.historical_replay storage/historical-data` from
+the repository root. Substitute `../historical-data` in the isolated
+review checkout. The printed IDs identify each manifest and execution.
+All scenarios start January 2030, use unadjusted CPI-U and apply explicitly
+configured implementation charges to unknown-cost French US returns.
+All historical end dates below are exclusive. Values in dollars are
+rounded to cents here. The last two columns describe the last committed
+boundary, including on stops.
+
+| Profile | Historical window | Completed months | Nominal | Real |
+| --- | --- | ---: | ---: | ---: |
+| US growth | 1990-01 to 2020-01 | 360 | 1,802,927.90 | 884,716.77 |
+| US saving | 1990-01 to 2020-01 | 360 | 2,797,506.87 | 1,372,767.74 |
+| Balanced spending | 1973-01 to 2003-01 | 210 of 360 | 7,830.34 | 2,561.89 |
+| Balanced spending | 1985-01 to 2015-01 | 360 | 7,725,758.32 | 3,464,568.89 |
+| US and AGG | 2020-01 to 2025-01 | 60 | 149,243.24 | 121,517.82 |
+| Household | 2008-01 to 2009-01 | 12 | 102,800.40 | 102,706.52 |
+| US spending | 2008-01 to 2009-01 | 3 of 12 | 135.82 | 133.60 |
+
+Growth starts with $100,000. Saving adds $500 nominal external income to
+the investment account at each close. Balanced spending starts with $1M,
+60% US and 40% 3–10 year Treasuries, $4,500 monthly real expenses,
+proportional liquidation and December rebalancing. The earlier sequence
+stopped in July 1990 (financial July 2047), $5,932.90 short. The AGG example
+starts with $100,000, uses 60/40 and rebalances in December. These three
+runs configure 0.10% annual implementation and 0.20% advisory fees.
+AGG suppresses the former. Other examples use zero fees.
+
+The household starts with the $100,000 balanced allocation without
+rebalancing, $10,000 static cash and a $12,000 loan at 6% nominal.
+Monthly earnings of $3,000 fund $1,200 expenses, up to $1,100 loan
+payment and $500 contributed from cash. Cash closes at $13,228.98 and
+the loan is extinguished. US spending starts with $10,000 and requests
+$3,000 real monthly. April 2008 (financial April 2030) lacked $2,907.55.
+
+The seven runs with verification and independent checks took 60.05 s
+offline. A separate Decimal calculation reading the original normalized
+JSON matched every committed growth, saving and US spending month at
+eight places, the first US spending deficit and each loan and bank
+balance. Synthetic tests compare detailed ledger and sleeve results
+across historical, constant and zero-volatility generated paths,
+including a separate indexed rollback case. These examples illustrate
+financial mechanics and historical sequence sensitivity. No investment
+recommendation or forward probability is implied.

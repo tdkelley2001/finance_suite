@@ -9,7 +9,7 @@ from moneylab import _codec
 from moneylab.configuration.models import PositionGrowth
 from moneylab.configuration.snapshot import ResolvedAnalysis
 from moneylab.domain.profile import Liability
-from moneylab.domain.values import Revision, distinct_records, identifier
+from moneylab.domain.values import Revision, distinct_ids, distinct_records, identifier
 from moneylab.economics import EconomicPath, EconomicPathError, SeriesKind
 from moneylab.economics.rates import (
     CALCULATION_CONTEXT, ONE, monthly_effective_rate, validate_annual_effective_rate,
@@ -54,6 +54,12 @@ class PathExecutionReference:
     @property
     def content_id(self) -> str:
         return sha256(_codec.dumps(self).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedPathReference(PathExecutionReference):
+    real_activities: tuple[str, ...] = ()
+    index_method: Revision = Revision("opening-purchasing-power-activities", "1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,9 +132,11 @@ def _conditions(path, exposures, constant_rates, inflation_series):
 
 def project_economic_path(
     snapshot: ResolvedAnalysis, path: EconomicPath, exposures: Iterable[PositionExposure],
+    *, real_activities: Iterable[str] = (),
 ) -> PathProjectionResult:
     """Execute one validated, fully realized path using M03 financial settlement."""
     prepared = prepare(snapshot, methodology=PATH_METHODOLOGY)
+    indexed = distinct_ids(real_activities)
     exposures = _validate_economics(snapshot, prepared.positions, path, exposures)
     deterministic_growth = tuple(
         PositionGrowth(entry.position_id, entry.annual_effective_rate)
@@ -143,11 +151,13 @@ def project_economic_path(
         projection = _run_months(
             snapshot, prepared, _conditions(path, exposures, rates, inflation_series),
             methodology=PATH_METHODOLOGY, has_inflation=inflation_series is not None, annual_inflation=None,
-            position_growth=deterministic_growth,
+            position_growth=deterministic_growth, real_activities=indexed,
         )
-    reference = PathExecutionReference(
+    reference_type = IndexedPathReference if indexed else PathExecutionReference
+    reference = reference_type(
         input_content_id=projection.input_content_id, input_schema_version=snapshot.schema_version,
         path_content_id=path.content_id, path_schema_version=path.schema_version,
         path_methodology=path.metadata.methodology, exposures=exposures,
+        **({"real_activities": indexed} if indexed else {}),
     )
     return PathProjectionResult(projection, reference)

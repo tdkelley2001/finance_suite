@@ -287,3 +287,10 @@ The [initial collections](HISTORICAL_RESEARCH_COLLECTIONS.md) inherit
 all applicable restrictions. Each member must independently qualify
 for internal research and normalized retention. A reference-only
 manifest conveys no independent right to publish its results.
+
+For [historical replay](HISTORICAL_REPLAY.md), retain the pinned private
+collection and the execution reference together. This work applies the
+existing internal-research assessment to synthetic financial profiles.
+The observed class proxy, fund comparisons and historical path outcomes
+keep their underlying use limitations. No new source grants, public
+production authorization or calibrated model rights are assumed.

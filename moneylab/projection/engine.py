@@ -61,12 +61,12 @@ def _accrue_growth(opening, kinds, monthly_rates):
     return balances, effects
 
 
-def _activity_effects(activities, available):
+def _activity_effects(activities, available, indexed):
     income = []
     debits = []
     debt_payments = {}
     for activity in activities:
-        amount = activity.amount.amount
+        amount = indexed.get(activity.id, activity.amount.amount)
         if activity.kind is ActivityKind.DEBT_PAYMENT:
             debt_payments[activity.liability_id] = activity
         elif not amount:
@@ -105,15 +105,18 @@ def _funding_shortfalls(available, debits):
     return tuple(shortfalls)
 
 
-def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_index, real_dollars, investment=None):
+def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_index, real_dollars, investment=None,
+                   real_activities=(), opening_index=None):
     activities = tuple(_active_activities(prepared, period))
+    indexed = {a.id: money_round(a.amount.amount * opening_index, field=f"indexed amount for {a.id}")
+               for a in activities if a.id in real_activities}
     available, growth = _accrue_growth(opening, kinds, monthly_rates)
     draft = None
     if investment is not None:
         draft = investment.accrue(period, opening)
         available.update(draft.balances)
         growth.extend(draft.effects)
-    income, debits, debt_payments = _activity_effects(activities, available)
+    income, debits, debt_payments = _activity_effects(activities, available, indexed)
 
     liabilities = {}
     issues = []
@@ -137,7 +140,7 @@ def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_in
 
     shortfalls = _funding_shortfalls(available, debits) if not issues else ()
     if issues or shortfalls:
-        return _termination(period, activities, issues, shortfalls)
+        return _termination(period, activities, indexed, issues, shortfalls)
 
     # Test funding against the aggregate before adding internal receipts. Build
     # closing balances independently of the postings used for reconciliation.
@@ -155,21 +158,27 @@ def _execute_month(prepared, period, opening, kinds, monthly_rates, inflation_in
     if draft is not None:
         investment_month, policy_issues = investment.settle(draft, income, debits, closing, ledger)
         if policy_issues:
-            return _termination(period, activities, policy_issues)
+            return _termination(period, activities, indexed, policy_issues)
     reconciliation = reconcile(opening, closing, kinds, ledger)
     observation = observe(period.end_before, closing, kinds, inflation_index, real_dollars)
     return MonthResult(period, observation, ledger, reconciliation), closing, investment_month
 
 
-def _termination(period, activities, issues, shortfalls=()):
-    planned = tuple(PlannedAmount(activity.id, activity.amount.amount) for activity in activities)
+def _termination(period, activities, indexed, issues, shortfalls=()):
+    planned = tuple(PlannedAmount(a.id, indexed.get(a.id, a.amount.amount)) for a in activities)
     return Termination(period, planned, tuple(issues), shortfalls)
 
 
 def _run_months(
     snapshot, prepared, conditions, *, methodology, has_inflation, annual_inflation, position_growth, investment=None,
+    real_activities=(),
 ):
     """Run prevalidated month inputs in the common Decimal context."""
+    if real_activities:
+        eligible = {a.id for a in prepared.activities if a.kind in
+                    (ActivityKind.EXTERNAL_INCOME, ActivityKind.EXTERNAL_EXPENSE)}
+        if not has_inflation or not set(real_activities) <= eligible:
+            raise ValueError("indexed activities require inflation and in-scope income or expense instructions")
     index = ONE if has_inflation else None
     real_dollars = snapshot.preferences.use_real_dollars is True
     inputs = snapshot.request.inputs
@@ -187,9 +196,11 @@ def _run_months(
         period = MonthPeriod(month_boundary(inputs.start_on, offset),
                              month_boundary(inputs.start_on, offset + 1))
         try:
+            opening_index = index
             if inflation_factor is not None:
                 index = advance_inflation_index(index, inflation_factor)
-            executed = _execute_month(prepared, period, balances, kinds, monthly_rates, index, real_dollars, investment)
+            executed = _execute_month(prepared, period, balances, kinds, monthly_rates, index, real_dollars, investment,
+                                      real_activities, opening_index)
         except ProjectionRangeError as exc:
             raise ProjectionRangeError(f"{period.start_on}: {exc}") from exc
         if isinstance(executed, Termination):
