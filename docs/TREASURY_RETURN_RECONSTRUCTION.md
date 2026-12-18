@@ -323,8 +323,8 @@ using the existing bond prices and risk formulas. Canonical source
 records and acquired releases retain their identities. Published-value
 and independent pricing checks establish numerical consistency.
 The annual comparison measures empirical reasonableness across the
-observed overlap. Establishing representativeness of actual funds
-or commercial indices remains subsequent empirical work.
+observed overlap. Actual ETF comparisons below cover a shorter sample.
+They do not establish equivalence to commercial indices.
 
 ## Handoff
 
@@ -333,9 +333,9 @@ cash-accrual and held-to-maturity methodologies. French published
 risk-free returns, cash-account interest and actual money-market
 returns are separate evidence. [Treasury bill reconstruction](TREASURY_BILL_RECONSTRUCTION.md)
 
-M04D1B2C can
-compare these fixed maturity grids with suitable Treasury funds, allowing
-for duration, maturity distribution, weighting, liquidity, turnover,
-security selection and expenses. M04D1B3 and M04D2 should preserve
-contiguous usable segments, the exact reconstruction and source releases,
-and the retrospective lineage when selecting series for further research.
+M04D1B2C [compares all four grids with VGSH, VGIT and VGLT](OBSERVED_FUND_HISTORIES.md#offline-comparisons)
+over 81 months. The comparison checks constituent durations and curve
+lags while keeping distinct holdings, weighting, costs and sampling
+conventions. The [monthly research collections](HISTORICAL_RESEARCH_COLLECTIONS.md)
+retain the exact reconstruction and source releases, valuation
+conventions, unsupported periods and contiguous segments.

@@ -252,7 +252,8 @@ class HistoricalStore:
         self._put(self._path("releases", _revision_key(reference.revision)), manifest.to_json().encode("utf-8"))
         return reference
 
-    def load_release(self, revision: Revision, *, expected_content_id: str | None = None, series_ids=None) -> LoadedDataset:
+    def load_manifest(self, revision: Revision, *, expected_content_id: str | None = None) -> DatasetRelease:
+        """Inspect exact revision membership. Loading observations still verifies all selected dependencies."""
         if expected_content_id is not None:
             require_digest(expected_content_id)
         manifest = self._record(self._path("releases", _revision_key(revision)), _Manifest)
@@ -260,7 +261,11 @@ class HistoricalStore:
             raise HistoricalDataError("stored release revision differs from the requested revision")
         if expected_content_id is not None and manifest.content_id_recorded != expected_content_id:
             raise HistoricalDataError("stored release differs from the requested content ID")
-        return self._resolve_release(manifest.release, series_ids=series_ids)
+        return manifest.release
+
+    def load_release(self, revision: Revision, *, expected_content_id: str | None = None, series_ids=None) -> LoadedDataset:
+        release = self.load_manifest(revision, expected_content_id=expected_content_id)
+        return self._resolve_release(release, series_ids=series_ids)
 
     def list_releases(self) -> tuple[ReleaseReference, ...]:
         existing = []

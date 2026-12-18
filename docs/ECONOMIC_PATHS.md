@@ -140,5 +140,5 @@ accepts direct and constant position exposures. Tests of the
 financial execution and separate the generator from any financial strategy.
 
 The [historical data library](HISTORICAL_DATA.md) can inspect contiguous
-usable observation windows. Historical replay and the mapping of measured
-series into executable economic observations are separate methodologies.
+usable observation windows. [Historical replay](HISTORICAL_REPLAY.md)
+maps verified measured series to these same monthly economic observations.

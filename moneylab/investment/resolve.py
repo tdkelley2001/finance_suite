@@ -1,12 +1,12 @@
 """Resolve investment configuration against effective financial opening values."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import localcontext
 
 from moneylab.configuration.models import AnalysisType
 from moneylab.configuration.snapshot import ResolvedAnalysis, position_valuation_field
 from moneylab.domain.profile import Account, FinancialProfile, Subject
-from moneylab.domain.values import Source, SourceKind, decimal_sum
+from moneylab.domain.values import Revision, Source, SourceKind, decimal_sum
 from moneylab.economics import EconomicPath
 from moneylab.economics.rates import CALCULATION_CONTEXT
 
@@ -92,7 +92,7 @@ def _apply_account_overrides(plan_accounts, layers):
     return allocations, policies
 
 
-def _effective_returns(plan, models, layers, presets, currency, taxonomy, path, baseline_source):
+def _effective_returns(plan, models, layers, presets, currency, taxonomy, baseline_source):
     base = {}
     advisory_fees = {}
     for account in plan.accounts:
@@ -132,7 +132,6 @@ def _effective_returns(plan, models, layers, presets, currency, taxonomy, path, 
     for key in base:
         if key not in selected:
             raise ValueError(f"{key[1]} requires an explicit return treatment")
-        selected[key][0].validate(currency, taxonomy, path)
     return selected
 
 
@@ -150,6 +149,40 @@ def _check_snapshot_growth(account: ResolvedAccount, deterministic) -> None:
         raise ValueError(f"{key}: aggregate return conflicts with financial snapshot growth")
 
 
+@dataclass(frozen=True, slots=True)
+class InvestmentOpening:
+    """Effective allocations and assumptions before choosing any realized economic path."""
+
+    snapshot_content_id: str
+    plan_revision: Revision
+    taxonomy: ExposureTaxonomy
+    accounts: tuple[ResolvedAccount, ...]
+    investments: tuple[ResolvedInvestment, ...]
+    scenario_revision: Revision | None
+    preset_revision: Revision | None
+    defaults_revision: Revision | None
+
+    def bind(self, snapshot: ResolvedAnalysis, path: EconomicPath | None) -> ResolvedInvestmentInputs:
+        if self.snapshot_content_id != snapshot.content_id:
+            raise ValueError("investment opening requires its exact financial snapshot")
+        if path is not None and (
+            not isinstance(path, EconomicPath) or path.start_on != snapshot.request.inputs.start_on
+            or path.horizon_months != snapshot.preferences.horizon_months
+        ):
+            raise ValueError("economic path must match the financial snapshot's calendar horizon")
+        for account in self.accounts:
+            if account.aggregate_return is not None:
+                account.aggregate_return.validate(snapshot.profile.currency, self.taxonomy, path)
+        for model in self.investments:
+            model.investment.treatment.validate(snapshot.profile.currency, self.taxonomy, path)
+        return ResolvedInvestmentInputs(
+            self.snapshot_content_id, snapshot.schema_version, self.plan_revision, self.taxonomy,
+            snapshot.profile.currency, snapshot.request.inputs.start_on, self.accounts, self.investments,
+            None if path is None else path.content_id, None if path is None else path.schema_version,
+            self.scenario_revision, self.preset_revision, self.defaults_revision,
+        )
+
+
 def resolve_investments(
     snapshot: ResolvedAnalysis, plan: InvestmentPlan, *,
     path: EconomicPath | None = None, taxonomy: ExposureTaxonomy = DEFAULT_TAXONOMY,
@@ -157,6 +190,18 @@ def resolve_investments(
     preset: InvestmentReturnPreset | None = None, research_defaults: InvestmentReturnPreset | None = None,
 ) -> ResolvedInvestmentInputs:
     """Capture return treatments and opening allocations without modifying the snapshot."""
+    opening = resolve_opening(snapshot, plan, taxonomy=taxonomy, scenario=scenario, local=local,
+                              preset=preset, research_defaults=research_defaults)
+    return opening.bind(snapshot, path)
+
+
+def resolve_opening(
+    snapshot: ResolvedAnalysis, plan: InvestmentPlan, *,
+    taxonomy: ExposureTaxonomy = DEFAULT_TAXONOMY,
+    scenario: InvestmentScenario | None = None, local: InvestmentOverrides | None = None,
+    preset: InvestmentReturnPreset | None = None, research_defaults: InvestmentReturnPreset | None = None,
+) -> InvestmentOpening:
+    """Resolve effective treatments for inspection. Only bound inputs can execute."""
     if (not isinstance(snapshot, ResolvedAnalysis)
             or snapshot.request.analysis_type is not AnalysisType.MONTHLY_PROJECTION):
         raise ValueError("investment inputs require a monthly financial snapshot")
@@ -165,11 +210,6 @@ def resolve_investments(
     if not isinstance(taxonomy, ExposureTaxonomy):
         raise ValueError("expected a versioned investment taxonomy")
     request = snapshot.request.inputs
-    if path is not None and (
-        not isinstance(path, EconomicPath) or path.start_on != request.start_on
-        or path.horizon_months != snapshot.preferences.horizon_months
-    ):
-        raise ValueError("economic path must match the financial snapshot's calendar horizon")
     if scenario is not None and (
         not isinstance(scenario, InvestmentScenario) or scenario.plan_id != plan.revision.id
         or scenario.scenario_revision != snapshot.scenario_revision
@@ -198,7 +238,7 @@ def resolve_investments(
                 raise ValueError("investment presets and defaults accept only typed return assumptions")
             presets.append((config.returns, Source(kind, config.revision)))
     allocations, policies = _apply_account_overrides(plan_accounts, layers)
-    returns = _effective_returns(plan, models, layers, presets, profile.currency, taxonomy, path, baseline_source)
+    returns = _effective_returns(plan, models, layers, presets, profile.currency, taxonomy, baseline_source)
     investments = []
     for key, model in models.items():
         treatment, source = returns[(ReturnTarget.INVESTMENT, key)]
@@ -239,12 +279,9 @@ def resolve_investments(
             )
         _check_snapshot_growth(resolved_account, deterministic)
         resolved.append(resolved_account)
-    return ResolvedInvestmentInputs(
-        snapshot_content_id=snapshot.content_id, snapshot_schema_version=snapshot.schema_version,
-        plan_revision=plan.revision, taxonomy=taxonomy, currency=profile.currency, start_on=request.start_on,
-        accounts=resolved, investments=investments,
-        economic_path_content_id=None if path is None else path.content_id,
-        economic_path_schema_version=None if path is None else path.schema_version,
+    return InvestmentOpening(
+        snapshot_content_id=snapshot.content_id, plan_revision=plan.revision, taxonomy=taxonomy,
+        accounts=tuple(resolved), investments=tuple(sorted(investments, key=lambda i: i.id)),
         scenario_revision=None if scenario is None else scenario.scenario_revision,
         preset_revision=None if preset is None else preset.revision,
         defaults_revision=None if research_defaults is None else research_defaults.revision,

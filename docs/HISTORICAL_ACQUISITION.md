@@ -22,11 +22,15 @@ The [Treasury bill workflow](TREASURY_BILL_RECONSTRUCTION.md) refreshes
 official daily discount and coupon-equivalent quotations with
 `--source treasury-bills` and uses exact local releases for cash
 accrual and held-to-maturity reconstruction.
+The [observed fund workflow](OBSERVED_FUND_HISTORIES.md) acquires
+selected SEC Form N-PORT class histories with `--source nport`.
 
 ## Run a refresh
 
 From the repository root, use the Python 3.11 development environment.
-The acquisition command needs only the standard library. An ignored
+Install `requirements.txt`. The N-PORT Parquet reader needs PyArrow on
+refresh, including `--all`. Offline historical inspection and the other
+source adapters do not import the reader. An ignored
 `historical-data/` directory is the default.
 
 PowerShell
@@ -228,12 +232,25 @@ selection cannot replace a release containing omitted series. Use a
 separate storage root for an intentionally narrower collection. Review
 source-use eligibility before using earlier data after a scope change.
 
+### Observed fund returns
+
+`--source nport` selects ten reviewed CIK, series and class combinations.
+`--nport-revision` accepts an exact 40-character publication commit,
+defaulting to the [reviewed revision](OBSERVED_FUND_HISTORIES.md#acquisition-and-evidence).
+The public Hub API and mixed SEC-derived filing and return partitions
+use reference-only artifacts. Their public locators and byte hashes
+are retained alongside the selected normalized fields. Unscoped
+captures cannot carry raw payloads. See the [source-use register](HISTORICAL_SOURCE_USE.md#sec-form-n-port-via-ziplime).
+
 ## Transport, refresh decisions and current state
 
 The standard-library HTTP transport uses timeouts, a byte cap,
 content-length checks and bounded retries for temporary failures.
 Rate-limit responses are retried only with an actionable `Retry-After`
-within the configured delay. Redirects are refused. The transport
+within the configured delay. Redirects are refused except for the
+single anonymous HTTPS Hub file-to-CDN hop on the specific N-PORT
+partition pattern. The adapter verifies the pinned LFS digest and
+stores only the public Hub locator. The transport
 receives private URLs and request bodies separately from approved
 public retrieval locators. The adapters validate application status and
 reject credential-bearing responses. Request bodies and provider error

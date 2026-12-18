@@ -8,7 +8,7 @@ from enum import Enum
 from .acquisition import AcquisitionError, Candidate
 from .provenance import ScopedRawArtifact, assess_raw_retention
 from .releases import LoadedDataset
-from .series import MissingReason, Observation, Period, Quality, SeriesReference
+from .series import FiledReturnObservation, MissingReason, Observation, Period, Quality, SeriesReference
 
 
 class Change(str, Enum):
@@ -117,7 +117,10 @@ class _History:
         return self.metadata[key]
 
     def observation_evidence(self, item, observation):
-        return self.bits[item.definition.revision].get(observation.artifact_content_id)
+        artifact = self.bits[item.definition.revision].get(observation.artifact_content_id)
+        if isinstance(observation, FiledReturnObservation):
+            return (*artifact, observation.filings)
+        return artifact
 
     def history(self, item):
         key = item.definition.revision

@@ -9,6 +9,9 @@ See [Historical acquisition](HISTORICAL_ACQUISITION.md) for the on-demand
 source adapters, refresh reports, and initial government releases.
 See [published investment returns](INVESTMENT_HISTORIES.md) for the acquired
 investment research histories and the source-specific transformations.
+The [monthly research collections](HISTORICAL_RESEARCH_COLLECTIONS.md)
+link exact releases across stores and expose aligned observation blocks,
+costs, usage restrictions and complete research windows.
 
 ## Sources, artifacts, and permissions
 
