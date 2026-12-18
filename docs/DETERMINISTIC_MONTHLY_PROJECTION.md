@@ -49,7 +49,8 @@ Overlapping activities require monthly frequency and first-of-month starts
 and ends. Applicable scheduled changes require first-of-month dates. Weekly,
 biweekly, annual, and partial-month schedules require a later methodology.
 Nominal amounts are used as supplied. No escalation, proration, withholding,
-or tax calculation is applied.
+or tax calculation is applied by M03. Realized path drivers additionally
+support [explicit opening-dollar income and spending](HISTORICAL_REPLAY.md#spending-valuation-and-fees).
 
 External income requires a named destination. Expenses and debt payments
 require a named source. Transfers, contributions, and withdrawals debit one
