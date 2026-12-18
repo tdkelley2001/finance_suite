@@ -294,3 +294,44 @@ existing internal-research assessment to synthetic financial profiles.
 The observed class proxy, fund comparisons and historical path outcomes
 keep their underlying use limitations. No new source grants, public
 production authorization or calibrated model rights are assumed.
+
+## Private empirical calibration review, December 18, 2026
+
+This separate assessment covers the seven exact releases listed in
+`moneylab/calibration/evidence.py`. It supports computing monthly
+statistics, retrospective diagnostics, retaining private estimates and
+fixed parameter alternatives, and generating private research simulations
+with synthetic financial profiles. Preserve all release notices, retrieval
+dates, attribution, parent restrictions and the assessment revision with
+the analysis. This is a project use assessment, without an individual
+license grant. Reassess any new vintage or purpose.
+
+* BLS monthly CPI-U changes use the agency-created observations under
+  the [BLS copyright policy](https://www.bls.gov/bls/linksite.htm)
+  and [API terms](https://www.bls.gov/developers/termsOfService.htm).
+  The retained release was retrieved December 5, 2026. BLS.gov cannot vouch
+  for the data or analyses derived from these data after the data have been
+  retrieved from BLS.gov.
+* The reviewed Treasury grids and bill strategies transform the
+  [Board staff estimates](https://www.federalreserve.gov/data/nominal-yield-curve.htm)
+  and [Treasury bill quotations](https://catalog.data.gov/dataset/daily-treasury-bill-rates-data)
+  above. The [Board notice](https://www.federalreserve.gov/disclaimer.htm)
+  and the Treasury CC0 catalog support this private use of the published
+  measurements. No underlying quote feeds or benchmark comparison data enter the fit.
+* For Fama and French the [research library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html)
+  publishes the factor series and methods for quantitative research.
+  Private statistical inference on the reviewed market totals and published
+  RF stays within that research purpose. Respect the [Dartmouth restrictions](https://www.dartmouth.edu/copyright/)
+  on redistribution and commercial use. Keep all observations, diagnostics,
+  assumptions and generated results local. No direct vendor series are covered.
+* For the reviewed fund classes, the [SEC reuse guidance](https://www.sec.gov/about/webmaster-frequently-asked-questions)
+  covers public filings. The [ZipLime compilation](https://huggingface.co/datasets/ZipLime/fund-holdings-nport/tree/main)
+  lists [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0). Together
+  with the pinned evidence above this supports fitting and privately retaining
+  parameters from filed numerical class returns. Preserve embedded costs.
+  Exclude sponsor material, holdings, index data and mixed archives.
+
+The deployment register above continues to apply. Raw retention decisions
+remain artifact-specific. Parameter distribution, public simulations,
+commercial deployment and derived display lack clearance under this review.
+Keep the results private even when transformed.
