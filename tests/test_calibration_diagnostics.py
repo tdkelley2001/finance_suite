@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 from moneylab._calendar import month_boundary
+from moneylab.calibration.conversion import construct
 from moneylab.calibration.diagnostics import Diagnostics, diagnose, sensitivity
 from moneylab.calibration.distributions import compare
 from moneylab.calibration.estimates import fit
@@ -79,6 +80,11 @@ class DistributionTests(unittest.TestCase):
         self.assertGreater(a.compounded[0].observed, -1)
         self.assertAlmostEqual(float(a.annual.log.average), 12*np.log(1e-12))
 
+    def test_total_loss_does_not_mask_invalid_returns(self):
+        for invalid in (D("-1.01"), D("NaN"), D("Infinity")):
+            with self.assertRaises(ValueError):
+                compare((D(-1), invalid), MonthlyLogParameters(D(0), D(".1")))
+
 
 class ResearchTests(unittest.TestCase):
     def test_calendar_breaks_and_undefined(self):
@@ -151,6 +157,64 @@ class ResearchTests(unittest.TestCase):
         self.assertNotEqual(a.folds[1].training.common, b.folds[1].training.common)
         with self.assertRaises(ValueError):
             Split(Period(d(0), d(61)), first.validation)
+
+    def test_validation_total_loss_is_local_to_one_fold(self):
+        stock = rates([.03, -.01]*48)
+        stock[d(77)] = D(-1)
+        evidence = synthetic({"stock": stock, "inflation": rates([.002, .001]*48)})
+        # Fixed training keeps the middle validation loss out of subsequent fits.
+        train = Period(d(0), d(60))
+        splits = tuple(Split(train, Period(d(i), d(i+12))) for i in (60, 72, 84))
+        clean = validate(evidence, Method.COMMON, (splits[0], splits[2]))
+        study = validate(evidence, Method.COMMON, splits)
+        first, affected, last = study.folds
+        self.assertEqual((first, last), clean.folds)
+        for fold in (first, last):
+            self.assertFalse(fold.failures)
+            self.assertAlmostEqual(float(fold.validation.characteristics[1].compounded[0].observed),
+                                   (1.03*.99)**6-1)
+        expected = fit(evidence, Specification(evidence.reference, Method.COMMON, Interval(train)))
+        self.assertEqual(affected.training, expected)
+        self.assertEqual(affected.construction, construct(expected))
+        self.assertFalse(affected.construction.failures)
+        self.assertEqual(affected.failures, ("validation/stock/incompatible-total-loss/1986-06-01",))
+        cpi, equity = affected.validation.characteristics
+        self.assertEqual(equity.coverage.dates(), tuple(d(i) for i in range(72, 84)))
+        self.assertEqual(equity.monthly.simple.n, 12)
+        self.assertEqual(equity.monthly.simple.average, (6*D(".03") - 5*D(".01") - 1)/12)
+        self.assertEqual(equity.monthly.lower_five_percent_mean, -1)
+        self.assertEqual(equity.annual.simple.average, -1)
+        self.assertEqual(equity.compounded[0].observed, -1)
+        for dist in (equity.monthly, equity.annual):
+            self.assertIsNone(dist.log)
+            self.assertIsNone(dist.log_skew)
+            self.assertIsNone(dist.log_excess)
+            self.assertIsNone(dist.jarque_bera)
+        self.assertEqual(cpi.monthly.log.n, 12)
+        pair, = affected.validation.relationships
+        self.assertEqual(pair.n, 12)
+        self.assertIsNone(pair.observed)
+        self.assertIsNotNone(pair.implied)
+        self.assertEqual(study, Holdout.from_json(study.to_json()))
+
+    def test_hybrid_total_loss_outside_joint_sample_and_in_later_training(self):
+        stock = rates([.03, -.01]*42)
+        inflation = rates([.002, .001]*42)
+        stock[d(65)] = D(-1)
+        del inflation[d(65)]
+        e = synthetic({"stock": stock, "inflation": inflation})
+        split = Split(Period(d(0), d(60)), Period(d(60), d(72)))
+        affected, later = validate(e, Method.HYBRID, expanding(split, 12, 2)).folds
+        self.assertEqual(affected.failures, ("validation/stock/incompatible-total-loss/1985-06-01",))
+        equity = affected.validation.characteristics[1]
+        self.assertEqual(equity.monthly.simple.n, 12)
+        self.assertIsNone(equity.monthly.log)
+        pair, = affected.validation.relationships
+        self.assertEqual(pair.n, 11)
+        self.assertAlmostEqual(float(pair.observed), 1)
+        self.assertIn("stock/total-loss", later.training.failures)
+        self.assertIsNone(later.construction.parameters)
+        self.assertIsNone(later.validation)
 
     def test_holdout_gaps_and_failure(self):
         v = rates([.01, -.01]*40)
