@@ -157,6 +157,6 @@ The [research collections](HISTORICAL_RESEARCH_COLLECTIONS.md) support
 uses these same parameter contracts for empirical benchmarks,
 [diagnostics](CALIBRATION_DIAGNOSTICS.md) and
 [fixed alternative assumptions](PARAMETER_RESEARCH.md).
-M04E will use indexed paths for financial simulation orchestration, paired
-policy comparisons, outcome statistics, convergence and performance work.
+[M04E simulation](SIMULATION.md) uses indexed paths for financial execution,
+paired comparisons, outcome statistics and sampling precision.
 M04C supplies no recommended numerical assumptions.

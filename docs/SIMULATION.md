@@ -1,5 +1,9 @@
 # Indexed financial simulation
 
+See [population definitions](SIMULATION_OUTCOMES.md), [sampling precision](SIMULATION_PRECISION.md),
+[backend measurements](SIMULATION_PERFORMANCE.md) and the
+[execution and recovery guide](SIMULATION_RUNS.md).
+
 A specification fixes ordered named cases and observation months. Each case
 combines a financial strategy (resolved snapshot, optional investment opening,
 exposures and indexed activities) with an economic source. The seed, source,

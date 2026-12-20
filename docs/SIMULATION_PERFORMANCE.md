@@ -85,6 +85,7 @@ from additional cold overhead divided by warm per-path savings.
 | 120 × 20, five strategies | 4 | selective | 1.554/.300 | 47.2/49.0 | 40049 |
 | 120 × 10000, size 512 | 8 | summary | 28.994/26.801 | 49.5/50.8 | 44775 |
 | 1 × 100000, size 1024 | 8 | summary | 10.982/9.069 | 103.9/115.5 | 11026 |
+| 120 × 100000, size 1024 --once | 8 | summary | 290.955/single run | 103.1 | 41243 cold |
 
 In the same E4 harness, forcing reference for 120 × 100 took 2.352/2.005 s
 (45.9 MiB). The prepared serial advantage here was 1.17/1.18×.
@@ -95,6 +96,10 @@ each. A single realized 120-month projection (index 7, excluding generation)
 took 7.26 ms first and 6.87 ms mean over ten repeats. This meets the
 deterministic aspiration for that profile. The 10-year stochastic workloads
 miss the 1 and 5 second aspirations. The one-month stress case isolates
-scheduling and retention and cannot establish 10-year throughput. Decimal
+scheduling and retention. The 100000-path 10-year run committed 12 million
+financial months during offline regression checks and missed the 30-second
+aspiration. Its 41k months/s suggests about 20 minutes for the first
+sufficient research look at 410000 with this workload and worker count,
+before precision evaluation or persistence. Decimal
 transforms still dominate long direct projections. Larger portfolios,
 longer horizons and full retained ledgers need separate budgets.
