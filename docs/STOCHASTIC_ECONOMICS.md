@@ -152,10 +152,11 @@ complementary evidence.
 
 The [historical data library](HISTORICAL_DATA.md) defines immutable releases
 with measurement, currency, calendar, licensing and quality metadata.
-M04D1B will investigate and acquire selected free datasets for those contracts.
-M04D2 will use compatible contiguous historical windows for replay. M04D3
-will use the parameter contracts to record historical calibration and
-forward-looking assumptions, including alternative assumption sets.
+The [research collections](HISTORICAL_RESEARCH_COLLECTIONS.md) support
+[historical replay](HISTORICAL_REPLAY.md). The [calibration layer](EMPIRICAL_CALIBRATION.md)
+uses these same parameter contracts for empirical benchmarks,
+[diagnostics](CALIBRATION_DIAGNOSTICS.md) and
+[fixed alternative assumptions](PARAMETER_RESEARCH.md).
 M04E will use indexed paths for financial simulation orchestration, paired
 policy comparisons, outcome statistics, convergence and performance work.
 M04C supplies no recommended numerical assumptions.
