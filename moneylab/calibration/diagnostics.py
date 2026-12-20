@@ -111,7 +111,8 @@ def _relationship(correlation, joint, logs, a, b):
     ids = correlation.series_ids
     model = correlation.rows[ids.index(a)][ids.index(b)] if a in ids and b in ids else None
     x, y = (tuple(logs[k][d] for d in joint.dates()) for k in (a, b))
-    return Relationship(a, b, joint.count, pearson(x, y), model)
+    observed = None if None in x or None in y else pearson(x, y)
+    return Relationship(a, b, joint.count, observed, model)
 
 
 def evaluate(evidence, parameters, coverages, joint):
@@ -121,10 +122,8 @@ def evaluate(evidence, parameters, coverages, joint):
     for item, coverage in zip(parameters.series, coverages, strict=True):
         role = item.series.id
         column = values[role]
-        if any(column[d] == -1 for d in coverage.dates()):
-            raise ValueError(f"{role}/incompatible-total-loss")
         stats.append(_characteristics(item, coverage, column))
-        logs[role] = {d: (1+column[d]).ln() for d in coverage.dates()}
+        logs[role] = {d: None if column[d] == -1 else (1+column[d]).ln() for d in coverage.dates()}
     relationships = tuple(_relationship(parameters.correlation, joint, logs, a, b)
                           for a, b in combinations(evidence.reference.roles, 2))
     return Comparison(tuple(stats), joint, relationships), values, logs

@@ -64,8 +64,11 @@ def _fold(evidence, method, split):
     if missing:
         return Fold(split, training, construction, None, missing)
     with localcontext(PRECISION):
-        comparison, _, _ = evaluate(evidence, construction.require(), mask.selected, mask.common)
-    return Fold(split, training, construction, comparison, ())
+        comparison, values, _ = evaluate(evidence, construction.require(), mask.selected, mask.common)
+    failures = tuple(f"validation/{c.role}/incompatible-total-loss/{day.isoformat()}"
+                     for c in comparison.characteristics for day in c.coverage.dates()
+                     if values[c.role][day] == -1)
+    return Fold(split, training, construction, comparison, failures)
 
 
 def validate(evidence: Evidence, method: Method, splits: tuple[Split, ...]) -> Holdout:

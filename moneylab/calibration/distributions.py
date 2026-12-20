@@ -37,7 +37,7 @@ class Extreme:
 @dataclass(frozen=True, slots=True)
 class Distribution:
     simple: Summary
-    log: Summary
+    log: Summary | None
     model_mean: Decimal
     model_sd: Decimal
     model_log_mean: Decimal
@@ -80,7 +80,16 @@ def compare(values: Vector, monthly: MonthlyLogParameters, months: int = 1) -> D
     """Simple-return percentiles and tail means, log-scale normality diagnostics."""
     ref = monthly.cumulative(months)
     with localcontext(PRECISION):
-        logs = tuple((1+x).ln() for x in values)
+        if any(not x.is_finite() or x < -1 for x in values):
+            raise ValueError("expected finite simple returns of at least -1")
+        # A total loss has no finite log. Never fit the remaining observations
+        # as if they described the whole month or calendar-year sample.
+        if -1 in values:
+            log = None
+            shape = (None, None, None)
+        else:
+            logs = tuple((1+x).ln() for x in values)
+            log, shape = summarize(logs), _shape(logs)
         ordered = sorted(values)
         qq = tuple(Quantile(p, _percentile(ordered, p), ref.quantile(z)) for p, z in POINTS)
         events = []
@@ -100,6 +109,6 @@ def compare(values: Vector, monthly: MonthlyLogParameters, months: int = 1) -> D
                           if cdf > 0 else None)
         else:
             model_tail = ref.median_simple_return
-        return Distribution(summarize(values), summarize(logs), ref.expected_simple_return,
+        return Distribution(summarize(values), log, ref.expected_simple_return,
                             ref.simple_return_standard_deviation, ref.log_mean, ref.log_standard_deviation,
-                            *_shape(logs), qq, tuple(events), downside, tail, model_tail)
+                            *shape, qq, tuple(events), downside, tail, model_tail)

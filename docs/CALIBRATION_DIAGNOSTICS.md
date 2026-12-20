@@ -89,6 +89,20 @@ validation selects the thresholds.
   retrospective vintage comparisons subject to revisions, availability
   and publication lags. They cannot establish publication-time performance.
 
+### Total loss during validation
+
+Check each fold's `failures` even when `validation` contains a comparison.
+A selected investment return of −100% records
+`validation/<role>/incompatible-total-loss/<YYYY-MM-DD>` for that month.
+The fold keeps its training fit, constructed parameters, coverage, simple
+returns, tail diagnostics and compounded results. The affected monthly
+sample and any complete calendar-year sample containing the loss have
+undefined observed log summaries and shape statistics. Observed log
+correlations are undefined only for pairs containing the loss on a joint
+date. Model references and unaffected observations remain available.
+Subsequent folds use their own masks. A loss included in a later training
+fit still prevents Gaussian parameter construction for that fit.
+
 The private study repeats the three five-year validation periods above
 for all seven panels. For observed funds, also use September 2019 through
 August 2022 to evaluate the next 36 months. Early fund folds remain
