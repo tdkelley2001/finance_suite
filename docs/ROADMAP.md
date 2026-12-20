@@ -10,7 +10,7 @@ reference material. New financial work starts from approved requirements.
 | E1 | [Indexed execution and reference measurement](SIMULATION.md) | Implemented |
 | E2 | Outcome populations, retention and comparison | Implemented |
 | E3 | Sampling uncertainty and adaptive precision | Implemented |
-| E4 | Prepared execution, acceleration and parallel evaluation | Planned |
+| E4 | Prepared execution, acceleration and parallel evaluation | Implemented |
 | E5 | Policies, lifecycle, checkpointing and integration | Planned |
 
 Branch status denotes implementation for review. Verify each predecessor actually

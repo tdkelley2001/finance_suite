@@ -58,6 +58,17 @@ def _innovations(numpy, seed, path_index, months, rank):
     return random.standard_normal((months, rank), dtype=numpy.float64)
 
 
+def _draw_rates(active, monthly, loadings, innovations, path_index, start):
+    """One transform in CALCULATION_CONTEXT for both recorded and compact paths."""
+    draws = tuple(Decimal.from_float(float(draw)) for draw in innovations)
+    for key, coefficients in zip(active, loadings):
+        change = monthly[key].mean + sum(coefficient * draw for coefficient, draw in zip(coefficients, draws))
+        try:
+            yield key, _observation_rate(change)
+        except EconomicPathError as exc:
+            raise GenerationRangeError(f"path {path_index}, {start}, {key}: {exc}") from exc
+
+
 def generate_economic_path(
     parameters: StochasticParameters, start_on: date, horizon_months: int, *, master_seed: int, path_index: int,
 ) -> EconomicPath:
@@ -90,13 +101,8 @@ def generate_economic_path(
                           for item in deterministic)
         for offset, innovations in enumerate(normals):
             start = month_boundary(start_on, offset)
-            draws = tuple(Decimal.from_float(float(draw)) for draw in innovations)
             observations = list(constants)
-            for key, coefficients in zip(active, loadings):
-                change = monthly[key].mean + sum(coefficient * draw for coefficient, draw in zip(coefficients, draws))
-                try:
-                    observations.append(EconomicObservation(key, _observation_rate(change)))
-                except EconomicPathError as exc:
-                    raise GenerationRangeError(f"path {path_index}, {start}, {key}: {exc}") from exc
+            rates = _draw_rates(active, monthly, loadings, innovations, path_index, start)
+            observations.extend(EconomicObservation(key, rate) for key, rate in rates)
             months.append(EconomicMonth(start, month_boundary(start, 1), observations))
     return EconomicPath(tuple(item.series for item in parameters.series), tuple(months), metadata, schema_version=2)

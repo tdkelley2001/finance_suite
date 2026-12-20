@@ -117,17 +117,21 @@ def _validate_economics(snapshot, positions, path, exposures):
     return exposures
 
 
+def _condition(observed, exposures, constant_rates, inflation_series):
+    rates = {
+        entry.position_id: (
+            observed[entry.series_id] if entry.series_id is not None else constant_rates[entry.position_id]
+        )
+        for entry in exposures
+    }
+    inflation_factor = None if inflation_series is None else ONE + observed[inflation_series]
+    return rates, inflation_factor
+
+
 def _conditions(path, exposures, constant_rates, inflation_series):
     for month in path.months:
         observed = {item.series_id: item.monthly_rate for item in month.observations}
-        rates = {
-            entry.position_id: (
-                observed[entry.series_id] if entry.series_id is not None else constant_rates[entry.position_id]
-            )
-            for entry in exposures
-        }
-        inflation_factor = None if inflation_series is None else ONE + observed[inflation_series]
-        yield rates, inflation_factor
+        yield _condition(observed, exposures, constant_rates, inflation_series)
 
 
 def project_economic_path(
