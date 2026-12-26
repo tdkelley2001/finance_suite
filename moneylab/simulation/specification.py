@@ -5,10 +5,11 @@ from datetime import date
 from platform import machine, python_version, system
 
 from moneylab.calibration.alternatives import ParameterSet
+from moneylab.calibration.conversion import CONVERSION
 from moneylab.configuration.models import MonthlyProjectionInputs
 from moneylab.configuration.snapshot import ResolvedAnalysis
 from moneylab.domain.values import Revision, distinct_ids, distinct_records, identifier, integer
-from moneylab.economics.parameters import StochasticParameters
+from moneylab.economics.parameters import ParameterProvenance, ParameterSourceKind, StochasticParameters
 from moneylab.economics.paths import EconomicPath, SeriesKind, _check_generation_index, _generation_end
 from moneylab.economics.stochastic import RANDOM_ALGORITHM, SEED_DERIVATION, generate_economic_path
 from moneylab.historical._records import CanonicalRecord
@@ -16,6 +17,7 @@ from moneylab.historical.provenance import PermissionStatus
 from moneylab.investment.resolve import InvestmentOpening
 from moneylab.projection.path_execution import PositionExposure
 from moneylab.projection.readiness import METHODOLOGY, PATH_METHODOLOGY, PORTFOLIO_METHODOLOGY
+from moneylab.replay.paths import METHOD as HISTORICAL_PATH_METHOD
 
 
 METHOD = Revision("indexed-financial-simulation", "1")
@@ -40,6 +42,16 @@ class Environment:
         return cls(python_version(), numpy.__version__, system(), machine())
 
 
+def _research_lineage(provenance: ParameterProvenance) -> bool:
+    # Calibration descendants can carry a hypothesis or scenario kind.
+    return (
+        provenance.kind is ParameterSourceKind.RESEARCH_CALIBRATION
+        or provenance.calibration is not None
+        or (provenance.dataset is not None and provenance.dataset.id == "evidence")
+        or (provenance.source is not None and provenance.source.id in (CONVERSION.id, "parameter-proposal"))
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Gaussian(CanonicalRecord):
     parameters: StochasticParameters
@@ -50,13 +62,20 @@ class Gaussian(CanonicalRecord):
         _check_generation_index(self.seed, 0)
         if not isinstance(self.parameters, StochasticParameters):
             raise ValueError("expected resolved parameters")
-        if self.research is not None:
-            if self.research.effective != self.parameters:
-                raise ValueError("research assumptions do not match")
-            if self.research.usage.private_simulation is not PermissionStatus.PERMITTED:
-                raise PermissionError("simulation requires permission")
-        elif self.parameters.provenance.calibration is not None:
-            raise ValueError("attach the verified research parameter set")
+        root = self.parameters.provenance
+        series = tuple(item.provenance for item in self.parameters.series if item.provenance is not None)
+        if self.research is None:
+            if any(_research_lineage(p) for p in (root, *series)):
+                raise ValueError("attach the verified research parameter set")
+            return
+        if not isinstance(self.research, ParameterSet) or self.research.effective != self.parameters:
+            raise ValueError("research assumptions do not match")
+        if self.research.usage.private_simulation is not PermissionStatus.PERMITTED:
+            raise PermissionError("private simulation requires permission")
+        for p in series:
+            if _research_lineage(p) and (p.dataset not in (None, root.dataset)
+                                         or p.calibration not in (None, root.calibration)):
+                raise ValueError("series lineage conflicts with the research parameter set")
 
     def path(self, start: date, months: int, index: int) -> EconomicPath:
         return generate_economic_path(self.parameters, start, months, master_seed=self.seed, path_index=index)
@@ -70,6 +89,10 @@ class Supplied(CanonicalRecord):
     def __post_init__(self):
         if not isinstance(self.realized, EconomicPath):
             raise ValueError("expected a realized path")
+        metadata = self.realized.metadata
+        if (metadata.methodology.id == HISTORICAL_PATH_METHOD.id
+                or (metadata.source is not None and metadata.source.id == "historical-path-source")):
+            raise ValueError("use historical replay to validate evidence, permissions and expense treatment")
 
     def path(self, start, months, index):
         if (start, months) != (self.realized.start_on, self.realized.horizon_months):
