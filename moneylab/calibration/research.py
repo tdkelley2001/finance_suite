@@ -134,14 +134,18 @@ class Realization(CanonicalRecord):
             raise ValueError("invalid innovation roles")
 
 
+def innovation_roles(parameters) -> tuple[str, ...]:
+    """Canonical independent columns used by the indexed Gaussian generator."""
+    _, pivots = _correlation_ldl(parameters.correlation.rows)
+    return tuple(role for role, pivot in zip(parameters.correlation.series_ids, pivots) if pivot)
+
+
 def realize(parameters: ParameterSet, start_on: date, months: int, *, seed: int, index: int) -> Realization:
     if parameters.usage.private_simulation is not PermissionStatus.PERMITTED:
         raise PermissionError("private simulation lacks permission")
     p = parameters.effective
     path = generate_economic_path(p, start_on, months, master_seed=seed, path_index=index)
-    _, pivots = _correlation_ldl(p.correlation.rows)
-    roles = tuple(role for role, pivot in zip(p.correlation.series_ids, pivots) if pivot)
-    return Realization(parameters.content_id, parameters.result_id, parameters.usage, path, roles)
+    return Realization(parameters.content_id, parameters.result_id, parameters.usage, path, innovation_roles(p))
 
 
 def reopen_realization(parameters: ParameterSet, payload: str, expected_id: str) -> Realization:
