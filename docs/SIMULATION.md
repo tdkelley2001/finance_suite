@@ -9,13 +9,25 @@ combines a financial strategy (resolved snapshot, optional investment opening,
 exposures and indexed activities) with an economic source. The seed, source,
 calendar and unsigned 64-bit index identify each draw. A trial groups all
 strategies at that index. Gaussian generation uses the original indexed
-[generator](STOCHASTIC_ECONOMICS.md). A supplied realized path is repeatable
-evidence without a sampling claim. Add a typed source with a path method and
-explicit identity and compatibility checks to extend generation. Use the
-[replay pipeline](HISTORICAL_REPLAY.md) for its historical permissions, calendar
-and expense logic. Never strip provenance to reroute a restricted history.
-Keep all derived studies private and retain the verified parent research
-records and [usage decisions](HISTORICAL_SOURCE_USE.md).
+[generator](STOCHASTIC_ECONOMICS.md). Add a typed source with a path method
+and explicit identity and compatibility checks to extend generation.
+
+For a calibrated root or descendant, attach the matching verified
+[research parameter set](PARAMETER_RESEARCH.md) with permitted private
+simulation use. The check covers the set and every series, including
+constants. A research kind, calibration reference, calibration evidence
+identifier, conversion or proposal source signals research lineage.
+Explicit series evidence and calibration references must agree with the
+attached record. Independently specified synthetic, user and scenario
+assumptions remain supported. Reopen retained studies against trusted
+evidence before use. These checks rely on declared provenance.
+
+`Supplied` repeats an ordinary realized path without a sampling claim.
+Either historical methodology or historical source identity, including
+on a subpath, requires the [replay pipeline](HISTORICAL_REPLAY.md) for
+evidence, permissions, calendar and expense checks. Never strip provenance
+to reroute a restricted history. Keep all derived studies private and
+retain the verified parent records and [usage decisions](HISTORICAL_SOURCE_USE.md).
 
 ```python
 from examples.simulation_workloads import workload
